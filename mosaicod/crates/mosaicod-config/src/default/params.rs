@@ -135,8 +135,8 @@ pub struct Params {
     /// Defaults to 75 MB.
     pub parquet_in_memory_encoding_buffer_size: Param<usize>,
 
-    /// Log verbosity level. Note: if `RUST_LOG` is set, it takes priority over this
-    /// (see `mosaicod_logging::init_logger`).
+    /// Log verbosity level. Note: if `RUST_LOG` is set, it adds to this level, and still
+    /// decides for the targets it lists.
     pub log_level: Param<LogLevel>,
 
     /// Log output format.

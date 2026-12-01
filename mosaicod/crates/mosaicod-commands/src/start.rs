@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::Args;
 use mosaicod_config::{self as config, default};
 use mosaicod_core::{self as core, error::PublicResult as Result};
-use mosaicod_logging as logging;
+use mosaicod_logging::{self as logging, Logger, LoggerConfig};
 use tracing::debug;
 
 use crate::{common, print};
@@ -82,7 +82,8 @@ fn init(config: config::ConfigBuilder, args: &GlobalArgs) -> Result<Context> {
     let log_level = args.log_level.unwrap_or(params.log_level.value);
 
     print::set_colors(log_format);
-    logging::init_logger(log_format, log_level)
+    Logger::new(&LoggerConfig::new(log_level, log_format))
+        .install()
         .map_err(|e| core::Error::internal(Some(format!("unable to set up the logger: {e}"))))?;
 
     debug!("{:#?}", params);
