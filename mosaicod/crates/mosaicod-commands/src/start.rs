@@ -26,11 +26,12 @@ pub struct GlobalArgs {
     pub config: Option<std::path::PathBuf>,
 
     /// Set the log output format. Defaults to MOSAICOD_LOG_FORMAT, then `pretty`.
-    #[arg(long, global = true)]
+    // Case is ignored, like in the variable and the config file.
+    #[arg(long, global = true, ignore_case = true)]
     pub log_format: Option<logging::LogFormat>,
 
     /// Set the log level. Defaults to MOSAICOD_LOG_LEVEL, then `warning`.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, ignore_case = true)]
     pub log_level: Option<logging::LogLevel>,
 }
 

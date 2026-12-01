@@ -34,7 +34,7 @@ A variable set to an empty value (e.g. `MOSAICOD_STORE_BUCKET=`) is treated as u
 
 - <Link id="mosaicod-log-level" />`MOSAICOD_LOG_LEVEL`: Log verbosity level. One of `warning`, `info`, `debug`. Defaults to `warning`. Overridden by the `--log-level` CLI argument if set. `RUST_LOG` adds to the level instead of replacing it, so `RUST_LOG=sqlx=debug` adds the logs of `sqlx` and keeps the mosaicod logs at this level. `RUST_LOG` still decides for the targets it lists, like `RUST_LOG=mosaicod_store=trace`. A level without a target, like `RUST_LOG=debug`, can show more mosaicod logs but never fewer, so `RUST_LOG=off` left in the environment doesn't hide the logs of this level.
 
-- <Link id="mosaicod-log-format" />`MOSAICOD_LOG_FORMAT`: Log output format. One of `json`, `pretty`, `plain`. Defaults to `pretty`. Overridden by the `--log-format` CLI argument if set.
+- <Link id="mosaicod-log-format" />`MOSAICOD_LOG_FORMAT`: Log output format. One of `json`, `pretty`, `plain`. Defaults to `pretty`. `pretty` shows colors only on a terminal and when `NO_COLOR` is unset, otherwise it is the same as `plain`, for example in `docker logs`. In every format, a line break inside a log, for example in a name chosen by a user, is written as `\n`, so each log stays on one line and can't forge another one. Overridden by the `--log-format` CLI argument if set.
 
 ## Usage reporting
 

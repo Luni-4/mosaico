@@ -1,4 +1,6 @@
-use std::io;
+use std::io::{self, IsTerminal, Write};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 use tracing::{Dispatch, Subscriber};
 use tracing_subscriber::EnvFilter;
@@ -17,6 +19,9 @@ use crate::{LogFormat, LogLevel, LoggerConfig};
 /// whose target starts with this prefix. The match is on the text, not on the
 /// crate name, so a dependency whose name also starts with `mosaico` would pass too.
 const MOSAICOD_TARGET: &str = "mosaico";
+
+/// The variable that turns colors off, see <https://no-color.org>.
+const NO_COLOR_VAR: &str = "NO_COLOR";
 
 /// The `tracing` variable that developers use to pick the logs to keep, including the
 /// logs of other crates, like `RUST_LOG=mosaicod_store=trace,sqlx=debug`. When set, it
@@ -37,16 +42,24 @@ pub struct Logger {
 impl Logger {
     /// Creates a logger for `cfg`.
     pub fn new(cfg: &LoggerConfig) -> Self {
-        Self::with_writer(cfg, std::env::var(RUST_LOG_VAR).ok().as_deref(), io::stdout)
+        Self::with_writer(
+            cfg,
+            std::env::var(RUST_LOG_VAR).ok().as_deref(),
+            LogWriter::Stdout,
+        )
     }
 
     /// Same as [`Self::new`], but takes the value of [`RUST_LOG_VAR`] and the place
     /// that receives the logs as arguments, so tests can read the logs without changing
     /// the environment of the process.
-    pub(crate) fn with_writer<W>(cfg: &LoggerConfig, filter: Option<&str>, writer: W) -> Self
-    where
-        W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
-    {
+    pub(crate) fn with_writer(cfg: &LoggerConfig, filter: Option<&str>, writer: LogWriter) -> Self {
+        // Only terminals show colors, so a pipe like `docker logs` gets plain text.
+        // `NO_COLOR` turns them off on a terminal too.
+        let ansi = cfg.format == LogFormat::Pretty
+            && matches!(writer, LogWriter::Stdout)
+            && io::stdout().is_terminal()
+            && std::env::var_os(NO_COLOR_VAR).is_none_or(|v| v.is_empty());
+
         // A valid filter adds to the level, see [`with_level`]. An invalid or blank one
         // is ignored, and we report the invalid one once the logger is installed.
         let mut ignored_filter = None;
@@ -69,7 +82,7 @@ impl Logger {
         };
         let subscriber = tracing_subscriber::registry()
             .with(filter)
-            .with(output_layer(cfg.format, writer));
+            .with(output_layer(cfg.format, ansi, writer));
 
         Self {
             dispatch: Dispatch::new(subscriber),
@@ -110,16 +123,35 @@ impl Logger {
 }
 
 /// The layer that formats each log in `format` and hands it to `writer`.
-fn output_layer<S, W>(format: LogFormat, writer: W) -> Box<dyn Layer<S> + Send + Sync>
+///
+/// It takes any writer, so the tests can check the formatter with the same settings
+/// as the logger.
+fn output_layer<S, W>(format: LogFormat, ansi: bool, writer: W) -> Box<dyn Layer<S> + Send + Sync>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
     match format {
-        LogFormat::Json => fmt::layer().json().with_writer(writer).boxed(),
+        // The aggregators filter on the layout of each line, so we set it here instead
+        // of relying on the defaults of `tracing-subscriber`, which could change on
+        // an upgrade: the fields of a log stay under `fields`, next to the current
+        // span and the list of its parents.
+        LogFormat::Json => fmt::layer()
+            .json()
+            .flatten_event(false)
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_writer(writer)
+            .boxed(),
+        // A value chosen by a user, like a name, could hold the escape sequences of a
+        // terminal and recolor or rewrite what the sysadmin reads. `tracing-subscriber`
+        // escapes them, like `\x1b`, by default since 0.3.20, and we set it here so an
+        // upgrade can't turn it off. JSON escapes them on its own. The line breaks are
+        // left to [`escape_line_breaks`].
         LogFormat::Pretty | LogFormat::Plain => fmt::layer()
             .with_target(false)
-            .with_ansi(format == LogFormat::Pretty)
+            .with_ansi(ansi)
+            .with_ansi_sanitization(true)
             .with_writer(writer)
             .boxed(),
     }
@@ -173,11 +205,170 @@ fn global_levels(rust_log: &str) -> impl Iterator<Item = LevelFilter> + '_ {
         .filter_map(|directive| directive.trim().parse::<LevelFilter>().ok())
 }
 
+/// Gives the formatter a place to write each log.
+///
+/// The formatter asks for a writer at every log. A boxed writer would allocate memory
+/// each time, while this enum only takes the stdout handle.
+pub(crate) enum LogWriter {
+    Stdout,
+    /// A buffer in memory, so tests can read the logs.
+    #[cfg(test)]
+    Memory(Arc<Mutex<Vec<u8>>>),
+}
+
+/// The writer of one log.
+pub(crate) enum LogOutput {
+    Stdout(io::Stdout),
+    #[cfg(test)]
+    Memory(Arc<Mutex<Vec<u8>>>),
+}
+
+impl MakeWriter<'_> for LogWriter {
+    type Writer = LogOutput;
+
+    fn make_writer(&self) -> Self::Writer {
+        match self {
+            Self::Stdout => LogOutput::Stdout(io::stdout()),
+            #[cfg(test)]
+            Self::Memory(buf) => LogOutput::Memory(Arc::clone(buf)),
+        }
+    }
+}
+
+impl Write for LogOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    /// Writes one log, with the line breaks inside it escaped, see
+    /// [`escape_line_breaks`].
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        let buf = escape_line_breaks(buf);
+        match self {
+            Self::Stdout(stdout) => stdout.write_all(&buf),
+            #[cfg(test)]
+            Self::Memory(mem) => {
+                mem.lock().unwrap().extend_from_slice(&buf);
+                Ok(())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Stdout(stdout) => stdout.flush(),
+            #[cfg(test)]
+            Self::Memory(_) => Ok(()),
+        }
+    }
+}
+
+/// Escapes the line breaks inside one log, `\n` and `\r`, and keeps the one that ends
+/// it.
+///
+/// A log is one line, and the aggregators split the file, or the standard output that
+/// a log interceptor like `docker logs` forwards, at each line break. A text log writes
+/// the values of its fields as they are, so a value with a line break, like a name
+/// chosen by a user, would add a line that looks like a separate log and could forge
+/// one. JSON logs already escape them, so this changes nothing there.
+///
+/// The escaped line break is the text `\n`, so it reads the same as a value that holds
+/// those two characters. It still can't forge a log, because it stays on the line of
+/// its own log.
+///
+/// The formatter writes each log with a single call, so `buf` holds a whole log, see
+/// the test `the_formatter_writes_each_log_at_once`. The logs without line breaks
+/// inside, almost all of them, are written without a copy.
+fn escape_line_breaks(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let body = buf.strip_suffix(b"\n").unwrap_or(buf);
+    if !body.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+        return std::borrow::Cow::Borrowed(buf);
+    }
+    let mut escaped = Vec::with_capacity(buf.len() + 8);
+    for &b in body {
+        match b {
+            b'\n' => escaped.extend_from_slice(b"\\n"),
+            b'\r' => escaped.extend_from_slice(b"\\r"),
+            b => escaped.push(b),
+        }
+    }
+    escaped.extend_from_slice(&buf[body.len()..]);
+    std::borrow::Cow::Owned(escaped)
+}
+
 #[cfg(test)]
 mod level_tests {
+    use std::sync::Mutex;
+
     use tracing::Level;
 
     use super::*;
+
+    /// Keeps every buffer that the formatter writes, one entry per call.
+    #[derive(Clone, Default)]
+    struct Writes(Arc<Mutex<Vec<Vec<u8>>>>);
+
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Writes {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// [`escape_line_breaks`] only sees a whole log when the formatter writes it with a
+    /// single call. That's how `tracing-subscriber` works today, but nothing promises
+    /// it, so this test fails if an upgrade starts writing a log in pieces.
+    #[test]
+    fn the_formatter_writes_each_log_at_once() {
+        let long = "x".repeat(64 * 1024);
+
+        for format in [LogFormat::Json, LogFormat::Plain, LogFormat::Pretty] {
+            let writes = Writes::default();
+            let subscriber =
+                tracing_subscriber::registry().with(output_layer(format, true, writes.clone()));
+
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::info_span!("request", user = "alice", id = 7);
+                let _entered = span.enter();
+                tracing::info!(
+                    tag = "audit",
+                    user = "alice",
+                    sequence = "run_42",
+                    status = 200,
+                    bytes = 1_u64 << 40,
+                    payload = %long,
+                    last = "end-of-log",
+                    "sequence downloaded"
+                );
+            });
+
+            let writes = writes.0.lock().unwrap();
+            assert_eq!(writes.len(), 1, "{format:?}");
+            let log = String::from_utf8_lossy(&writes[0]);
+            assert!(log.ends_with('\n'), "{format:?}");
+            assert!(log.contains("end-of-log"), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_line_breaks_inside_a_log_are_escaped() {
+        assert_eq!(&*escape_line_breaks(b"plain log\n"), b"plain log\n");
+        assert_eq!(&*escape_line_breaks(b"a\nb\r\n"), b"a\\nb\\r\n");
+        assert_eq!(&*escape_line_breaks(b"no end"), b"no end");
+    }
 
     #[test]
     fn debug_level_keeps_every_log() {

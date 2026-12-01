@@ -98,6 +98,15 @@ mod tests {
         assert!(matches!(cli.global.log_level, Some(LogLevel::Debug)));
     }
 
+    /// The flags ignore case, like the variables and the config file.
+    #[test]
+    fn log_flags_ignore_case() {
+        let cli = parse(&["--log-level", "INFO", "--log-format", "Json", "server"]);
+
+        assert!(matches!(cli.global.log_level, Some(LogLevel::Info)));
+        assert!(matches!(cli.global.log_format, Some(LogFormat::Json)));
+    }
+
     #[test]
     fn server_args_default_to_none_when_unset() {
         let cli = parse(&["server"]);

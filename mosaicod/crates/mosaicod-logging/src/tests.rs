@@ -2,11 +2,9 @@
 //!
 //! Each test writes to its own buffer in memory and reads it back.
 
-use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use tracing_subscriber::fmt::MakeWriter;
-
+use crate::logger::LogWriter;
 use crate::{LogFormat, LogLevel, Logger, LoggerConfig};
 
 /// The logs written by a test logger, kept in memory.
@@ -17,24 +15,13 @@ impl MemLog {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
-}
 
-impl Write for MemLog {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for MemLog {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
+    /// The logs in the JSON format, one object per line.
+    fn json_lines(&self) -> Vec<serde_json::Value> {
+        self.text()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 }
 
@@ -48,7 +35,7 @@ fn emit(logger: &Logger, log: impl FnOnce()) {
 fn mem_logger(level: LogLevel, format: LogFormat, rust_log: Option<&str>) -> (Logger, MemLog) {
     let log = MemLog::default();
     let cfg = LoggerConfig::new(level, format);
-    let logger = Logger::with_writer(&cfg, rust_log, log.clone());
+    let logger = Logger::with_writer(&cfg, rust_log, LogWriter::Memory(log.0.clone()));
     (logger, log)
 }
 
@@ -210,4 +197,117 @@ fn a_valid_rust_log_is_not_reported() {
     emit(&logger, || logger.report_ignored_filter());
 
     assert_eq!(log.text(), "");
+}
+
+/// Use case: a log interceptor or a log agent reads the logs and forwards them to an
+/// aggregator. JSON lines carry the time, the level and the fields, so they don't have
+/// to parse the text.
+#[test]
+fn json_output_is_one_object_per_log() {
+    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Json, None);
+
+    emit(&logger, || {
+        tracing::info!(tag = "ingest", rows = 42, "batch written")
+    });
+    emit(&logger, || tracing::error!(status = 500, "write failed"));
+
+    let lines = log.json_lines();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0]["timestamp"].is_string());
+    assert_eq!(lines[0]["level"], "INFO");
+    assert_eq!(lines[0]["fields"]["message"], "batch written");
+    assert_eq!(lines[0]["fields"]["tag"], "ingest");
+    assert_eq!(lines[0]["fields"]["rows"], 42);
+    assert_eq!(lines[1]["level"], "ERROR");
+    assert_eq!(lines[1]["fields"]["status"], 500);
+}
+
+/// Use case: the sysadmin looks for malicious accesses, like a user that downloads every
+/// sequence to dump the database. The user, the resource and the status code are
+/// separate fields, so the aggregator can filter and count them.
+#[test]
+fn audit_fields_are_separate() {
+    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Json, None);
+
+    emit(&logger, || {
+        tracing::info!(
+            tag = "audit",
+            user = "alice",
+            sequence = "run_42",
+            status = 200,
+            "sequence downloaded"
+        )
+    });
+    emit(&logger, || {
+        tracing::warn!(
+            tag = "audit",
+            user = "bob",
+            status = 403,
+            "permission denied"
+        )
+    });
+
+    let lines = log.json_lines();
+    assert_eq!(lines.len(), 2);
+
+    let fields = &lines[0]["fields"];
+    assert_eq!(fields["message"], "sequence downloaded");
+    assert_eq!(fields["tag"], "audit");
+    assert_eq!(fields["user"], "alice");
+    assert_eq!(fields["sequence"], "run_42");
+    assert_eq!(fields["status"], 200);
+
+    assert_eq!(lines[1]["level"], "WARN");
+    assert_eq!(lines[1]["fields"]["user"], "bob");
+    assert_eq!(lines[1]["fields"]["status"], 403);
+}
+
+/// Only a terminal shows colors, so other places never get color codes, even in the
+/// pretty format.
+#[test]
+fn logs_off_a_terminal_have_no_colors() {
+    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Pretty, None);
+
+    emit(&logger, || {
+        tracing::info!(user = "alice", "sequence downloaded")
+    });
+
+    let text = log.text();
+    assert!(text.contains("sequence downloaded"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+}
+
+/// Use case: a user picks a name with a line break, hoping to forge a log line in the
+/// logs that the sysadmin reads.
+#[test]
+fn a_line_break_in_a_value_stays_in_its_log() {
+    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Plain, None);
+
+    emit(&logger, || {
+        tracing::info!("sequence {} created", "evil\nERROR fake log")
+    });
+
+    let text = log.text();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("evil\\nERROR fake log"), "{text}");
+}
+
+/// Use case: a user picks a name with the escape sequence of a terminal, hoping to
+/// recolor or rewrite what the sysadmin reads.
+#[test]
+fn a_terminal_escape_in_a_value_is_escaped() {
+    for format in [LogFormat::Plain, LogFormat::Pretty, LogFormat::Json] {
+        let (logger, log) = mem_logger(LogLevel::Info, format, None);
+
+        emit(&logger, || {
+            tracing::info!(
+                user = "\u{1b}[2Jevil",
+                "sequence {} created",
+                "\u{1b}[31mred"
+            )
+        });
+
+        let text = log.text();
+        assert!(!text.contains('\u{1b}'), "{format:?}: {text}");
+    }
 }

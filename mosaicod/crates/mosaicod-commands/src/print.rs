@@ -72,8 +72,11 @@ pub fn startup_info(
 }
 
 pub fn error(err: impl AsRef<dyn PublicError + Send + Sync>) {
-    eprintln!("{} {msg}.", "error:".red(), msg = err.as_ref().error());
-    error!("{:?}", err.as_ref());
+    let msg = err.as_ref().error();
+    eprintln!("{} {msg}.", "error:".red());
+    // The log carries the message of the terminal, so a reader of the logs sees the
+    // same reason, and the details stay in a field of their own.
+    error!(details = ?err.as_ref(), "{msg}");
     if let Some(link) = err.as_ref().documentation_link() {
         eprintln!(
             "\nFor more information visit {doc}",
