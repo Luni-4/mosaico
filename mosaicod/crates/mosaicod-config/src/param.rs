@@ -33,6 +33,10 @@ where
     /// Value.
     pub value: T,
 
+    /// Whether the value comes from `config.toml`, rather than from the env var or the
+    /// default, so an error can name the setting the user actually wrote.
+    pub from_file: bool,
+
     _visibility: PhantomData<V>,
 }
 
@@ -51,7 +55,9 @@ where
         T: std::str::FromStr,
         <T as FromStr>::Err: std::fmt::Display,
     {
-        let value = match env.var(env_name) {
+        let raw = env.var(env_name);
+        let from_file = raw.is_none() && file_value.is_some();
+        let value = match raw {
             Some(raw) => parse_value(env_name, &raw)?,
             None => file_value.unwrap_or(default),
         };
@@ -59,6 +65,7 @@ where
         Ok(Self {
             value,
             env: env_name.to_owned(),
+            from_file,
             _visibility: PhantomData,
         })
     }
@@ -73,7 +80,9 @@ where
         T: std::str::FromStr,
         <T as FromStr>::Err: std::fmt::Display,
     {
-        let value = match env.var(env_name) {
+        let raw = env.var(env_name);
+        let from_file = raw.is_none();
+        let value = match raw {
             Some(raw) => parse_value(env_name, &raw)?,
             None => file_value.ok_or_else(|| {
                 error::Error::invalid_configuration(env_name.to_owned(), "missing".to_owned())
@@ -83,6 +92,7 @@ where
         Ok(Self {
             value,
             env: env_name.to_owned(),
+            from_file,
             _visibility: PhantomData,
         })
     }
@@ -102,7 +112,9 @@ where
         T: std::str::FromStr,
         <T as FromStr>::Err: std::fmt::Display,
     {
-        let raw = match resolve_plain_or_file(env_name, env)? {
+        let env_raw = resolve_plain_or_file(env_name, env)?;
+        let from_file = env_raw.is_none() && file_path.is_some();
+        let raw = match env_raw {
             Some(raw) => Some(raw),
             None => file_path.map(|path| read_file_trimmed(&path)).transpose()?,
         };
@@ -115,6 +127,7 @@ where
         Ok(Self {
             value,
             env: env_name.to_owned(),
+            from_file,
             _visibility: PhantomData,
         })
     }
@@ -134,7 +147,9 @@ where
         T: std::str::FromStr,
         <T as FromStr>::Err: std::fmt::Display,
     {
-        let raw = match resolve_plain_or_file(env_name, env)? {
+        let env_raw = resolve_plain_or_file(env_name, env)?;
+        let from_file = env_raw.is_none();
+        let raw = match env_raw {
             Some(raw) => raw,
             None => match file_path {
                 Some(path) => read_file_trimmed(&path)?,
@@ -150,8 +165,38 @@ where
         Ok(Self {
             value,
             env: env_name.to_owned(),
+            from_file,
             _visibility: PhantomData,
         })
+    }
+}
+
+impl<T, V> Param<Option<T>, V>
+where
+    V: ParamVisibility,
+{
+    /// Like [`Param::optional`], but without a default: the value is `None` when
+    /// neither the `<NAME>` env var nor `file_value` (config file) sets it.
+    ///
+    /// `read` turns the raw text of both sources into the value, so they follow the same
+    /// rule. When it returns `None`, the source counts as unset and the next one applies.
+    pub fn unset_by_default(
+        env_name: &str,
+        env: &Env,
+        file_value: Option<&str>,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Self {
+        let env_value = env.var(env_name).and_then(|raw| read(&raw));
+        let file_value = file_value.and_then(&read);
+        let from_file = env_value.is_none() && file_value.is_some();
+        let value = env_value.or(file_value);
+
+        Self {
+            value,
+            env: env_name.to_owned(),
+            from_file,
+            _visibility: PhantomData,
+        }
     }
 }
 
@@ -227,6 +272,69 @@ mod tests {
 
     // SAFETY: each test below uses its own dedicated env var name, so concurrent
     // test threads never observe or mutate each other's variables.
+
+    #[test]
+    fn unset_by_default_is_none_without_a_value() {
+        let read = |raw: &str| raw.trim().parse::<u32>().ok();
+        let from = |file: Option<&str>| {
+            Param::<Option<u32>>::unset_by_default("TEST_UNSET", &Env::ignored(), file, read).value
+        };
+
+        assert_eq!(from(None), None);
+        assert_eq!(from(Some(" 2 ")), Some(2));
+        assert_eq!(from(Some("  ")), None);
+    }
+
+    /// A variable that `read` rejects, like a blank path, counts as unset, so the config
+    /// file applies, the same as for an empty variable.
+    #[test]
+    fn unset_by_default_falls_back_when_the_var_reads_as_none() {
+        let name = "TEST_UNSET_BLANK_VAR";
+        unsafe { env::set_var(name, "   ") };
+
+        let p = Param::<Option<String>>::unset_by_default(
+            name,
+            &Env::process(),
+            Some("from-file"),
+            |raw| Some(raw.trim().to_owned()).filter(|v| !v.is_empty()),
+        );
+
+        unsafe { env::remove_var(name) };
+
+        assert_eq!(p.value.as_deref(), Some("from-file"));
+        assert!(p.from_file);
+    }
+
+    /// An error about the value must name the setting the user wrote, so `from_file`
+    /// is set only when `config.toml` provides the value.
+    #[test]
+    fn unset_by_default_tracks_the_config_file_source() {
+        let read = |raw: &str| raw.trim().parse::<u32>().ok();
+        let from = |file: Option<&str>| {
+            Param::<Option<u32>>::unset_by_default("TEST_UNSET_SOURCE", &Env::ignored(), file, read)
+        };
+
+        assert!(from(Some("2")).from_file);
+        assert!(!from(Some("  ")).from_file);
+        assert!(!from(None).from_file);
+    }
+
+    #[test]
+    fn optional_skips_an_empty_var() {
+        let name = "TEST_OPTIONAL_EMPTY";
+        unsafe { env::set_var(name, "") };
+
+        let result = Param::<String>::optional(
+            name,
+            &Env::process(),
+            Some("from-file".to_owned()),
+            "default".to_owned(),
+        );
+
+        unsafe { env::remove_var(name) };
+
+        assert_eq!(result.unwrap().value, "from-file");
+    }
 
     #[test]
     fn optional_or_file_uses_plain_value_when_set() {
