@@ -2627,6 +2627,7 @@ dependencies = [
  "mosaicod-db",
  "mosaicod-facade",
  "mosaicod-grpc",
+ "mosaicod-logging",
  "mosaicod-query",
  "mosaicod-store",
  "mosaicod-task",
@@ -2643,6 +2644,7 @@ version = "0.10.0"
 dependencies = [
  "etcetera",
  "mosaicod-core",
+ "mosaicod-logging",
  "serde",
  "serde-aux",
  "toml",
@@ -2654,13 +2656,10 @@ version = "0.10.0"
 dependencies = [
  "bytes",
  "chrono",
- "clap",
  "crc32fast",
  "rand 0.10.4",
  "subtle",
  "thiserror",
- "tracing",
- "tracing-subscriber",
  "ulid",
  "url",
  "uuid",
@@ -2825,6 +2824,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "mosaicod-logging"
+version = "0.10.0"
+dependencies = [
+ "clap",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
