@@ -8,12 +8,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
+use std::thread;
 
 use clap::Args;
 use mosaicod_config::{self as config, default};
 use mosaicod_core::{self as core, error::PublicResult as Result};
-use mosaicod_logging::{self as logging, Destination, Logger, LoggerConfig};
-use tracing::debug;
+use mosaicod_logging::{self as logging, Destination, LogFile, Logger, LoggerConfig};
+use signal_hook::consts::SIGHUP;
+use signal_hook::iterator::Signals;
+use tracing::{debug, info, warn};
 
 use crate::{common, print};
 
@@ -59,6 +63,91 @@ pub struct Context {
     /// Whether the standard output carries JSON logs, so commands must not print
     /// text there, like the startup banner. It is `false` when the logs go to a file.
     pub is_json_output: bool,
+}
+
+/// What `SIGHUP` does in a service, set once the logger is installed: reopen the log
+/// file, or stop the service when the logs go to the standard output. While it is
+/// unset, the service is still starting.
+type SighupTarget = Arc<OnceLock<Option<LogFile>>>;
+
+/// Listens to `SIGHUP`, the signal that rotation tools like `logrotate` send once they
+/// have replaced the log file.
+///
+/// Only the services, which run until they are stopped, call it, and [`init`] calls it
+/// first, before loading the configuration. A rotation can then never stop a service,
+/// even one that is still starting. What the signal does depends on the
+/// [`SighupTarget`]:
+///
+/// - while the service starts, the signal is ignored: the logger opens the path later,
+///   so it finds the new file anyway
+/// - with a log file, the signal reopens it, and never stops the service, which stops
+///   with `SIGINT` or `SIGTERM`
+/// - with the standard output, there is nothing to reopen, so the signal stops the
+///   service like its default behavior, for example when the terminal that runs it
+///   closes
+///
+/// No unit test covers this wiring, because it would install a global logger and send
+/// real signals to the test process. The risky parts are covered in `mosaicod-logging`:
+/// the reopen itself, and its failure, by the unit tests, and the installed logger by
+/// its test binaries. What is left here is a plain loop.
+///
+/// # Errors
+///
+/// Returns an internal error when we can't listen to `SIGHUP` or can't start the thread
+/// that waits for it.
+fn listen_to_sighup() -> Result<SighupTarget> {
+    let mut signals = Signals::new([SIGHUP]).map_err(|_| {
+        core::Error::internal(Some("unable to listen to the reopen signal".to_owned()))
+    })?;
+    let target = SighupTarget::default();
+    let thread_target = Arc::clone(&target);
+
+    // `thread::spawn` panics when the thread can't start, so we use the builder, which
+    // returns the error instead.
+    thread::Builder::new()
+        .name("log-reopen".to_owned())
+        .spawn(move || {
+            for _ in signals.forever() {
+                match thread_target.get() {
+                    None => {}
+                    Some(Some(file)) => reopen_log_file(file),
+                    Some(None) => stop_on_sighup(),
+                }
+            }
+        })
+        .map_err(|_| {
+            core::Error::internal(Some("unable to start the log reopen thread".to_owned()))
+        })?;
+
+    Ok(target)
+}
+
+/// Reopens the log file after a rotation. On error, the logs keep going to the file
+/// opened before.
+fn reopen_log_file(file: &LogFile) {
+    match file.reopen() {
+        Ok(()) => {
+            info!("log file {} reopened", file.path().display());
+            // Another service might have started writing to the new file since the
+            // startup, and it must receive the signal too.
+            file.report_if_shared();
+        }
+        Err(e) => {
+            // The rotation tool might have removed the old file, so nobody would read
+            // the warning there. The standard error reaches journald or `docker logs`.
+            eprintln!("warning: {e}, the logs keep going to the old file");
+            warn!("{e}");
+        }
+    }
+}
+
+/// Stops the process the way the default behavior of `SIGHUP` would, so its parent
+/// sees that the signal stopped it.
+fn stop_on_sighup() -> ! {
+    // It only returns when the default behavior can't be restored, so we exit with the
+    // code of a shell for a process stopped by the signal.
+    let _ = signal_hook::low_level::emulate_default_handler(SIGHUP);
+    std::process::exit(128 + SIGHUP)
 }
 
 /// A command of a mosaicod binary, run by [`start`] once the process is set up.
@@ -108,6 +197,9 @@ pub fn start(config: config::ConfigBuilder, cli: impl CommandLine) -> ExitCode {
 fn init(config: config::ConfigBuilder, args: &GlobalArgs, is_service: bool) -> Result<Context> {
     common::pin_startup_time();
 
+    // Before anything slow, so a rotation during the startup can't stop a service.
+    let sighup = is_service.then(listen_to_sighup).transpose()?;
+
     common::load_config(config, args.config.as_deref())?;
 
     let params = default::params();
@@ -137,6 +229,11 @@ fn init(config: config::ConfigBuilder, args: &GlobalArgs, is_service: bool) -> R
     logger
         .install()
         .map_err(|e| core::Error::internal(Some(format!("unable to set up the logger: {e}"))))?;
+
+    if let Some(sighup) = sighup {
+        // `init` runs once, so the target is still unset.
+        let _ = sighup.set(logger.file().cloned());
+    }
 
     debug!("{:#?}", params);
 

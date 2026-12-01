@@ -1,7 +1,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use tracing::{Dispatch, Subscriber};
 use tracing_subscriber::EnvFilter;
@@ -134,6 +135,9 @@ impl Logger {
     pub fn install(&self) -> Result<(), TryInitError> {
         self.dispatch.clone().try_init()?;
         self.report_ignored_filter();
+        if let Some(file) = &self.file {
+            file.report_if_shared();
+        }
         Ok(())
     }
 
@@ -229,7 +233,17 @@ fn global_levels(rust_log: &str) -> impl Iterator<Item = LevelFilter> + '_ {
         .filter_map(|directive| directive.trim().parse::<LevelFilter>().ok())
 }
 
-/// The log file.
+/// The log file, which a rotation tool like `logrotate` can replace while mosaicod
+/// runs.
+///
+/// A rotation tool renames the file and creates a new one with the same path. The
+/// open file still points to the renamed one, so the logs would keep going there and
+/// the log agent, which reads the path, would see nothing. After the rotation, the
+/// tool tells mosaicod to [`LogFile::reopen`] the path, usually with `SIGHUP`.
+///
+/// Every process that writes to the file must reopen it, or its logs keep going to the
+/// renamed file. To spot a second process, we take an advisory lock on the file, see
+/// [`LogFile::is_shared`].
 ///
 /// Clones share the same file, so the logger sees the file opened by any clone.
 #[derive(Clone)]
@@ -237,20 +251,69 @@ pub struct LogFile(Arc<LogFileInner>);
 
 struct LogFileInner {
     path: PathBuf,
-    file: File,
+    // Each log takes the read lock, so logs of different threads don't wait for each
+    // other. Only a reopen takes the write lock.
+    file: RwLock<File>,
+    shared: AtomicBool,
 }
 
 impl LogFile {
     /// Opens `path`. A relative path starts from the current directory, and we keep
-    /// it absolute, so the path we report names the file even if the current
-    /// directory changes later.
+    /// it absolute, so every reopen finds the same file.
     fn open(path: &Path) -> Result<Self, LogFileError> {
         let path = std::path::absolute(path).map_err(|source| LogFileError {
             path: path.to_owned(),
             source,
         })?;
-        let file = open_log_file(&path)?;
-        Ok(Self(Arc::new(LogFileInner { path, file })))
+        let (file, shared) = open_log_file(&path)?;
+        Ok(Self(Arc::new(LogFileInner {
+            path,
+            file: RwLock::new(file),
+            shared: AtomicBool::new(shared),
+        })))
+    }
+
+    /// Opens the path again, so the next logs go to the file that now has that path.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogFileError`] when the path can't be opened, for example because
+    /// the rotation tool hasn't created its directory or we lack the permission. The
+    /// logs then keep going to the file opened before.
+    pub fn reopen(&self) -> Result<(), LogFileError> {
+        let (file, shared) = open_log_file(&self.0.path)?;
+        *self.0.file.write().unwrap_or_else(PoisonError::into_inner) = file;
+        self.0.shared.store(shared, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether another process held the file when we last opened it, for example a
+    /// second mosaicod service configured with the same path.
+    ///
+    /// Each process takes an exclusive advisory lock on the file it opens, so a lock
+    /// that is already taken means that another process writes there too. The logs
+    /// themselves stay correct, because every log is added at the end of the file, but a
+    /// rotation must then reach every process. When the file system doesn't support
+    /// locks, we can't tell, and we assume the file isn't shared.
+    ///
+    /// Only the process that opens the file last finds the lock taken, so the first one
+    /// never learns that it shares the file. That is enough, because the warning of
+    /// [`Self::report_if_shared`] goes to the shared file, where the sysadmin reads it
+    /// whichever process wrote it.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.0.shared.load(Ordering::Relaxed)
+    }
+
+    /// Warns when [`Self::is_shared`], so the sysadmin learns that a rotation must
+    /// signal every process that writes to the file.
+    pub fn report_if_shared(&self) {
+        if self.is_shared() {
+            tracing::warn!(
+                "another process also writes to the log file {}: after a rotation, send \
+                 SIGHUP to every one of them, or give each service its own log file",
+                self.0.path.display()
+            );
+        }
     }
 
     /// The path of the log file.
@@ -268,10 +331,11 @@ enum LogWriter {
     File(LogFile),
 }
 
-/// The writer of one log.
+/// The writer of one log. It holds the read lock of the file until the log is
+/// written, so a reopen never splits a log between two files.
 enum LogOutput<'a> {
     Stdout(io::Stdout),
-    File(&'a File),
+    File(RwLockReadGuard<'a, File>),
 }
 
 impl<'a> MakeWriter<'a> for LogWriter {
@@ -280,7 +344,11 @@ impl<'a> MakeWriter<'a> for LogWriter {
     fn make_writer(&'a self) -> Self::Writer {
         match self {
             Self::Stdout => LogOutput::Stdout(io::stdout()),
-            Self::File(file) => LogOutput::File(&file.0.file),
+            // A panic while writing a log leaves the file as usable as before, so a
+            // poisoned lock is safe to use.
+            Self::File(file) => {
+                LogOutput::File(file.0.file.read().unwrap_or_else(PoisonError::into_inner))
+            }
         }
     }
 }
@@ -297,14 +365,14 @@ impl Write for LogOutput<'_> {
         let buf = escape_line_breaks(buf);
         match self {
             Self::Stdout(stdout) => stdout.write_all(&buf),
-            Self::File(file) => file.write_all(&buf),
+            Self::File(file) => (&**file).write_all(&buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Stdout(stdout) => stdout.flush(),
-            Self::File(file) => file.flush(),
+            Self::File(file) => (&**file).flush(),
         }
     }
 }
@@ -348,15 +416,21 @@ fn escape_line_breaks(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// On Unix, a new file is readable only by its owner and its group, because the logs
 /// can hold the users and the resources they access. An existing file keeps its
 /// permissions, so the sysadmin can choose them.
-fn open_log_file(path: &Path) -> Result<File, LogFileError> {
+///
+/// It also returns whether another process holds the file, see [`LogFile::is_shared`].
+fn open_log_file(path: &Path) -> Result<(File, bool), LogFileError> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, LOG_FILE_MODE);
-    options.open(path).map_err(|source| LogFileError {
+    let file = options.open(path).map_err(|source| LogFileError {
         path: path.to_owned(),
         source,
-    })
+    })?;
+    // The lock stays until the file is closed, so a reopen releases the lock of the
+    // renamed file and takes the one of the new file.
+    let shared = matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    Ok((file, shared))
 }
 
 /// The permissions of a new log file: the owner reads and writes it, the group reads

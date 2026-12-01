@@ -55,6 +55,24 @@ impl Drop for TempLog {
     }
 }
 
+/// A temporary directory, removed with its content when the test ends, even when it
+/// fails.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let path = unique_path();
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Sends the logs of `log` to `logger` only, without installing it, so each test
 /// keeps its own destination.
 fn emit(logger: &Logger, log: impl FnOnce()) {
@@ -328,6 +346,59 @@ fn a_file_that_cant_be_opened_is_an_error() {
     assert_eq!(err.path, path);
 }
 
+/// Use case: `logrotate` renames the log file and creates a new one, then tells
+/// mosaicod to reopen it. The logs before the rotation stay in the renamed file, and
+/// the logs after it go to the new one, which the log agent reads.
+#[test]
+fn a_reopen_after_a_rotation_writes_to_the_new_file() {
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Plain);
+    let rotated = TempLog::new();
+
+    emit(&logger, || tracing::info!("before the rotation"));
+    std::fs::rename(&log.0, &rotated.0).unwrap();
+    logger.file().unwrap().reopen().unwrap();
+    emit(&logger, || tracing::info!("after the rotation"));
+
+    let old = rotated.text();
+    let new = log.text();
+    assert!(old.contains("before the rotation"), "{old}");
+    assert!(!old.contains("after the rotation"), "{old}");
+    assert!(new.contains("after the rotation"), "{new}");
+    assert!(!new.contains("before the rotation"), "{new}");
+}
+
+/// Use case: the rotation leaves the path unusable, so the logs must keep going to
+/// the file opened before instead of being lost.
+#[test]
+fn a_failed_reopen_keeps_the_old_file() {
+    let dir = TempDir::new();
+    let path = dir.0.join("mosaicod.log");
+    let cfg = LoggerConfig::new(
+        LogLevel::Info,
+        LogFormat::Plain,
+        Destination::File(path.clone()),
+    );
+    let logger = Logger::with_filter(&cfg, None).unwrap();
+
+    let kept = TempLog::new();
+    std::fs::rename(&path, &kept.0).unwrap();
+    std::fs::remove_dir(&dir.0).unwrap();
+    let err = logger.file().unwrap().reopen().unwrap_err();
+    emit(&logger, || tracing::info!("after the failed reopen"));
+
+    assert_eq!(err.path, path);
+    let text = kept.text();
+    assert!(text.contains("after the failed reopen"), "{text}");
+}
+
+#[test]
+fn stdout_has_no_file_to_reopen() {
+    let cfg = LoggerConfig::new(LogLevel::Info, LogFormat::Plain, Destination::Stdout);
+    let logger = Logger::with_filter(&cfg, None).unwrap();
+
+    assert!(logger.file().is_none());
+}
+
 /// A developer who mistypes `RUST_LOG` learns why the logs of other crates are
 /// missing, instead of getting the level of the configuration without a word.
 #[test]
@@ -353,8 +424,8 @@ fn a_valid_rust_log_is_not_reported() {
     assert_eq!(log.text(), "");
 }
 
-/// A relative path starts from the directory where mosaicod starts, and the path we
-/// report must name the same file even if the current directory changes later.
+/// A relative path starts from the directory where mosaicod starts, and a reopen must
+/// find the same file even if the current directory changes later.
 #[test]
 fn a_relative_path_is_kept_absolute() {
     let log = TempLog::new();
@@ -437,4 +508,27 @@ fn a_terminal_escape_in_a_value_is_escaped() {
         let text = log.text();
         assert!(!text.contains('\u{1b}'), "{format:?}: {text}");
     }
+}
+
+/// Use case: the cleanup routine is configured with the log file of the server, so a
+/// rotation must reach both of them.
+#[test]
+fn a_second_writer_of_the_file_is_detected() {
+    let (first, log) = file_logger(LogLevel::Info, LogFormat::Plain);
+    let second = Logger::with_filter(&log.config(LogLevel::Info, LogFormat::Plain), None).unwrap();
+
+    assert!(!first.file().unwrap().is_shared());
+    assert!(second.file().unwrap().is_shared());
+
+    emit(&second, || second.file().unwrap().report_if_shared());
+    assert!(
+        log.text().contains("another process also writes"),
+        "{}",
+        log.text()
+    );
+
+    // Once the first writer is gone, a reopen of the second one owns the file.
+    drop(first);
+    second.file().unwrap().reopen().unwrap();
+    assert!(!second.file().unwrap().is_shared());
 }
