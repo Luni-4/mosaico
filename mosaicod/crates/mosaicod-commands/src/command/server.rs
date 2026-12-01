@@ -40,8 +40,8 @@ impl Execute for Server {
 
 /// Start mosaicod server.
 ///
-/// If `json_log` is enabled logs will be formatted in JSON format and startup info
-/// are hidden.
+/// If `json_format` is enabled, the standard output carries JSON logs, so the startup
+/// info is hidden.
 fn server(args: Server, json_format: bool) -> Result<()> {
     info!("startup multi-threaded runtime");
     let rt = common::init_runtime()?;

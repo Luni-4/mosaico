@@ -94,6 +94,8 @@ retention_duration = 86400
 [logging]
 level = "warning"
 format = "pretty"
+# When set, the services log to this file instead of the standard output.
+# file = "/var/log/mosaicod/mosaicod.log"
 
 [usage_reporting]
 enabled = true
@@ -138,6 +140,7 @@ The table below maps each config key to the [environment variable](env.md) it co
 | `cleanup.retention_duration` | [`MOSAICOD_CLEANUP_RETENTION_DURATION`](env.md#mosaicod-cleanup-retention-duration) |
 | `logging.level` | [`MOSAICOD_LOG_LEVEL`](env.md#mosaicod-log-level) |
 | `logging.format` | [`MOSAICOD_LOG_FORMAT`](env.md#mosaicod-log-format) |
+| `logging.file` | [`MOSAICOD_LOG_FILE`](env.md#mosaicod-log-file) |
 | `usage_reporting.enabled` | [`MOSAICOD_USAGE_REPORTING_ENABLED`](env.md#mosaicod-usage-reporting-enabled) |
 
 </div>

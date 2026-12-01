@@ -34,7 +34,26 @@ A variable set to an empty value (e.g. `MOSAICOD_STORE_BUCKET=`) is treated as u
 
 - <Link id="mosaicod-log-level" />`MOSAICOD_LOG_LEVEL`: Log verbosity level. One of `warning`, `info`, `debug`. Defaults to `warning`. Overridden by the `--log-level` CLI argument if set. `RUST_LOG` adds to the level instead of replacing it, so `RUST_LOG=sqlx=debug` adds the logs of `sqlx` and keeps the mosaicod logs at this level. `RUST_LOG` still decides for the targets it lists, like `RUST_LOG=mosaicod_store=trace`. A level without a target, like `RUST_LOG=debug`, can show more mosaicod logs but never fewer, so `RUST_LOG=off` left in the environment doesn't hide the logs of this level.
 
-- <Link id="mosaicod-log-format" />`MOSAICOD_LOG_FORMAT`: Log output format. One of `json`, `pretty`, `plain`. Defaults to `pretty`. `pretty` shows colors only on a terminal and when `NO_COLOR` is unset, otherwise it is the same as `plain`, for example in `docker logs`. In every format, a line break inside a log, for example in a name chosen by a user, is written as `\n`, so each log stays on one line and can't forge another one. Overridden by the `--log-format` CLI argument if set.
+- <Link id="mosaicod-log-format" />`MOSAICOD_LOG_FORMAT`: Log output format. One of `json`, `pretty`, `plain`. Defaults to `pretty`. `pretty` shows colors only on a terminal and when `NO_COLOR` is unset, otherwise it is the same as `plain`, for example in a file or in `docker logs`. In every format, on the standard output and in a file, a line break inside a log, for example in a name chosen by a user, is written as `\n`, so each log stays on one line and can't forge another one. Overridden by the `--log-format` CLI argument if set.
+
+- <Link id="mosaicod-log-file" />`MOSAICOD_LOG_FILE`: Path of the log file. When set, the logs go to this file instead of the standard output. Unset by default. The spaces around the path are dropped, and a blank path counts as unset, so the path of the config file applies. Only the services read this variable, see [which commands use the log file](#which-commands-use-the-log-file). Overridden by the `--log-file` CLI argument, which rejects a blank path, and by `--log-stdout`, which logs to the terminal for one run even when a file is set. See [log files](#log-files) for how mosaicod writes the file.
+
+### Log files
+
+#### Which commands use the log file
+
+Only the services, `server`, `cleanup` and `store-optimizer`, follow `MOSAICOD_LOG_FILE`, like the `logging.file` key of the [config file](config.md). The other commands, like `api-key` or `ps`, log to the standard output unless `--log-file` is given. The log level and the log format apply to every command.
+
+An admin often runs these commands by hand, maybe as root. If they followed the configured file, they could create it with an owner the service can't write to, and the service would then fail to start.
+
+#### How mosaicod writes the file
+
+- If the file is missing, mosaicod creates it. The logs are added at its end, so mosaicod never removes the logs the file already holds
+- On Unix, a new file is readable only by its owner and group (`0640`), while an existing file keeps its permissions
+- The startup fails if the file can't be opened
+- A relative path starts from the directory where mosaicod runs, so prefer an absolute path in containers and services
+- The startup banner still goes to the terminal, and the errors that stop mosaicod go both to the terminal and to the log file
+- Each log is written before mosaicod moves on, so a crash of mosaicod loses no log, but a power loss or a crash of the operating system can lose the last ones
 
 ## Usage reporting
 

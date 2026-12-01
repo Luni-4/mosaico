@@ -1,27 +1,57 @@
-//! Tests of the use cases of the logs: which logs we keep and what they carry.
+//! Tests of the use cases of the logs: where they go and what they carry.
 //!
-//! Each test writes to its own buffer in memory and reads it back.
+//! Each test writes to its own temporary file and reads it back.
 
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::logger::LogWriter;
-use crate::{LogFormat, LogLevel, Logger, LoggerConfig};
+use crate::{Destination, LogFormat, LogLevel, Logger, LoggerConfig};
 
-/// The logs written by a test logger, kept in memory.
-#[derive(Clone, Default)]
-struct MemLog(Arc<Mutex<Vec<u8>>>);
+/// A path in the temporary directory that no other test uses.
+fn unique_path() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "mosaicod-logging-{}-{}.log",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
 
-impl MemLog {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+/// A temporary log file, removed when the test ends.
+struct TempLog(PathBuf);
+
+impl TempLog {
+    /// A new path. The file starts missing.
+    fn new() -> Self {
+        let path = unique_path();
+        let _ = std::fs::remove_file(&path);
+        Self(path)
     }
 
-    /// The logs in the JSON format, one object per line.
+    fn config(&self, level: LogLevel, format: LogFormat) -> LoggerConfig {
+        LoggerConfig {
+            level,
+            format,
+            destination: Destination::File(self.0.clone()),
+        }
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.0).unwrap_or_default()
+    }
+
+    /// The logs of a JSON file, one object per line.
     fn json_lines(&self) -> Vec<serde_json::Value> {
         self.text()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+}
+
+impl Drop for TempLog {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -31,17 +61,16 @@ fn emit(logger: &Logger, log: impl FnOnce()) {
     tracing::dispatcher::with_default(logger.dispatch(), log);
 }
 
-/// A logger with `RUST_LOG` set to `rust_log`, and the logs it writes.
-fn mem_logger(level: LogLevel, format: LogFormat, rust_log: Option<&str>) -> (Logger, MemLog) {
-    let log = MemLog::default();
-    let cfg = LoggerConfig::new(level, format);
-    let logger = Logger::with_writer(&cfg, rust_log, LogWriter::Memory(log.0.clone()));
+/// A logger that writes to a new temporary file, and that file.
+fn file_logger(level: LogLevel, format: LogFormat) -> (Logger, TempLog) {
+    let log = TempLog::new();
+    let logger = Logger::with_filter(&log.config(level, format), None).unwrap();
     (logger, log)
 }
 
 #[test]
 fn the_destination_receives_the_logs() {
-    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Plain, None);
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Plain);
 
     emit(&logger, || {
         tracing::info!(tag = "ingest", "wrote {} rows", 42)
@@ -55,7 +84,7 @@ fn the_destination_receives_the_logs() {
 
 #[test]
 fn logs_below_the_level_are_dropped() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, None);
+    let (logger, log) = file_logger(LogLevel::Warning, LogFormat::Plain);
 
     emit(&logger, || tracing::info!("too detailed"));
     emit(&logger, || tracing::warn!("disk almost full"));
@@ -67,7 +96,7 @@ fn logs_below_the_level_are_dropped() {
 
 #[test]
 fn debug_level_keeps_trace_logs() {
-    let (logger, log) = mem_logger(LogLevel::Debug, LogFormat::Plain, None);
+    let (logger, log) = file_logger(LogLevel::Debug, LogFormat::Plain);
 
     emit(&logger, || tracing::trace!("every detail"));
 
@@ -77,7 +106,7 @@ fn debug_level_keeps_trace_logs() {
 /// Logs of other crates, like `sqlx`, are too noisy, so we drop them.
 #[test]
 fn logs_of_other_crates_are_dropped() {
-    let (logger, log) = mem_logger(LogLevel::Debug, LogFormat::Plain, None);
+    let (logger, log) = file_logger(LogLevel::Debug, LogFormat::Plain);
 
     emit(
         &logger,
@@ -90,7 +119,9 @@ fn logs_of_other_crates_are_dropped() {
 /// A developer can still keep the logs of other crates with `RUST_LOG`.
 #[test]
 fn rust_log_keeps_other_crates() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some("sqlx=debug"));
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("sqlx=debug")).unwrap();
 
     emit(
         &logger,
@@ -104,7 +135,9 @@ fn rust_log_keeps_other_crates() {
 /// of mosaicod, like the audit logs kept for legal compliance.
 #[test]
 fn rust_log_adds_to_the_level() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some("sqlx=debug"));
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("sqlx=debug")).unwrap();
 
     emit(&logger, || {
         tracing::warn!(target: "mosaicod_core", "permission denied");
@@ -119,11 +152,9 @@ fn rust_log_adds_to_the_level() {
 /// `RUST_LOG` still decides for the targets it lists, mosaicod included.
 #[test]
 fn rust_log_overrides_the_level_of_its_targets() {
-    let (logger, log) = mem_logger(
-        LogLevel::Warning,
-        LogFormat::Plain,
-        Some("mosaicod_store=debug"),
-    );
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("mosaicod_store=debug")).unwrap();
 
     emit(&logger, || {
         tracing::debug!(target: "mosaicod_store", "chunk written");
@@ -138,7 +169,9 @@ fn rust_log_overrides_the_level_of_its_targets() {
 /// A level without a target, like `RUST_LOG=debug`, applies to mosaicod too.
 #[test]
 fn a_global_rust_log_level_applies_to_mosaicod() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some("debug"));
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("debug")).unwrap();
 
     emit(&logger, || {
         tracing::debug!(target: "mosaicod_core", "every detail");
@@ -156,7 +189,9 @@ fn a_global_rust_log_level_applies_to_mosaicod() {
 #[test]
 fn a_quieter_global_rust_log_level_keeps_the_level() {
     for rust_log in ["off", "error"] {
-        let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Plain, Some(rust_log));
+        let log = TempLog::new();
+        let cfg = log.config(LogLevel::Info, LogFormat::Plain);
+        let logger = Logger::with_filter(&cfg, Some(rust_log)).unwrap();
 
         emit(&logger, || {
             tracing::info!(target: "mosaicod_core", "sequence downloaded");
@@ -171,30 +206,11 @@ fn a_quieter_global_rust_log_level_keeps_the_level() {
 
 #[test]
 fn a_blank_rust_log_keeps_the_level() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some(" "));
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some(" ")).unwrap();
 
     emit(&logger, || tracing::info!("too detailed"));
-
-    assert_eq!(log.text(), "");
-}
-
-/// A developer who mistypes `RUST_LOG` learns why the logs of other crates are
-/// missing, instead of getting the level of the configuration without a word.
-#[test]
-fn an_invalid_rust_log_is_reported() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some("sqlx=loud"));
-
-    emit(&logger, || logger.report_ignored_filter());
-
-    let text = log.text();
-    assert!(text.contains("RUST_LOG=\"sqlx=loud\" is ignored"), "{text}");
-}
-
-#[test]
-fn a_valid_rust_log_is_not_reported() {
-    let (logger, log) = mem_logger(LogLevel::Warning, LogFormat::Plain, Some("sqlx=debug"));
-
-    emit(&logger, || logger.report_ignored_filter());
 
     assert_eq!(log.text(), "");
 }
@@ -204,7 +220,7 @@ fn a_valid_rust_log_is_not_reported() {
 /// to parse the text.
 #[test]
 fn json_output_is_one_object_per_log() {
-    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Json, None);
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Json);
 
     emit(&logger, || {
         tracing::info!(tag = "ingest", rows = 42, "batch written")
@@ -227,7 +243,7 @@ fn json_output_is_one_object_per_log() {
 /// separate fields, so the aggregator can filter and count them.
 #[test]
 fn audit_fields_are_separate() {
-    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Json, None);
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Json);
 
     emit(&logger, || {
         tracing::info!(
@@ -262,11 +278,10 @@ fn audit_fields_are_separate() {
     assert_eq!(lines[1]["fields"]["status"], 403);
 }
 
-/// Only a terminal shows colors, so other places never get color codes, even in the
-/// pretty format.
+/// A file is not a terminal, so it never holds color codes, even in the pretty format.
 #[test]
-fn logs_off_a_terminal_have_no_colors() {
-    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Pretty, None);
+fn a_file_has_no_colors() {
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Pretty);
 
     emit(&logger, || {
         tracing::info!(user = "alice", "sequence downloaded")
@@ -277,11 +292,123 @@ fn logs_off_a_terminal_have_no_colors() {
     assert!(!text.contains('\u{1b}'), "{text}");
 }
 
+/// Use case: the company keeps the logs for legal compliance, so a restart must not
+/// remove the logs that the file already holds.
+#[test]
+fn a_restart_keeps_the_old_logs() {
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Info, LogFormat::Json);
+
+    let first_run = Logger::with_filter(&cfg, None).unwrap();
+    emit(&first_run, || tracing::info!("before the restart"));
+
+    let second_run = Logger::with_filter(&cfg, None).unwrap();
+    emit(&second_run, || tracing::info!("after the restart"));
+
+    let messages: Vec<_> = log
+        .json_lines()
+        .into_iter()
+        .map(|line| line["fields"]["message"].clone())
+        .collect();
+    assert_eq!(messages, ["before the restart", "after the restart"]);
+}
+
+#[test]
+fn a_file_that_cant_be_opened_is_an_error() {
+    let missing_dir = TempLog::new();
+    let path = missing_dir.0.join("mosaicod.log");
+    let cfg = LoggerConfig {
+        level: LogLevel::Info,
+        format: LogFormat::Json,
+        destination: Destination::File(path.clone()),
+    };
+
+    let err = Logger::with_filter(&cfg, None).err().unwrap();
+
+    assert_eq!(err.path, path);
+}
+
+/// A developer who mistypes `RUST_LOG` learns why the logs of other crates are
+/// missing, instead of getting the level of the configuration without a word.
+#[test]
+fn an_invalid_rust_log_is_reported() {
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("sqlx=loud")).unwrap();
+
+    emit(&logger, || logger.report_ignored_filter());
+
+    let text = log.text();
+    assert!(text.contains("RUST_LOG=\"sqlx=loud\" is ignored"), "{text}");
+}
+
+#[test]
+fn a_valid_rust_log_is_not_reported() {
+    let log = TempLog::new();
+    let cfg = log.config(LogLevel::Warning, LogFormat::Plain);
+    let logger = Logger::with_filter(&cfg, Some("sqlx=debug")).unwrap();
+
+    emit(&logger, || logger.report_ignored_filter());
+
+    assert_eq!(log.text(), "");
+}
+
+/// A relative path starts from the directory where mosaicod starts, and the path we
+/// report must name the same file even if the current directory changes later.
+#[test]
+fn a_relative_path_is_kept_absolute() {
+    let log = TempLog::new();
+    let name = log.0.file_name().unwrap();
+    let relative = PathBuf::from(name);
+    let cfg = LoggerConfig::new(
+        LogLevel::Info,
+        LogFormat::Plain,
+        Destination::File(relative.clone()),
+    );
+
+    let logger = Logger::with_filter(&cfg, None).unwrap();
+    let path = logger.file().unwrap().path().to_owned();
+    let _created = TempLog(path.clone());
+
+    assert!(path.is_absolute(), "{}", path.display());
+    assert!(path.ends_with(&relative), "{}", path.display());
+}
+
+/// Use case: the logs hold the users and the resources they access, so other users of
+/// the machine must not read them.
+#[cfg(unix)]
+#[test]
+fn a_new_file_is_hidden_from_other_users() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_logger, log) = file_logger(LogLevel::Info, LogFormat::Plain);
+
+    let mode = std::fs::metadata(&log.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o007, 0, "{mode:o}");
+}
+
+/// Use case: the sysadmin chose the permissions of the file, for example to let a log
+/// agent of another group read it, so mosaicod keeps them.
+#[cfg(unix)]
+#[test]
+fn an_existing_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let log = TempLog::new();
+    std::fs::write(&log.0, "").unwrap();
+    std::fs::set_permissions(&log.0, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let _logger = Logger::with_filter(&log.config(LogLevel::Info, LogFormat::Plain), None).unwrap();
+
+    let mode = std::fs::metadata(&log.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "{mode:o}");
+}
+
 /// Use case: a user picks a name with a line break, hoping to forge a log line in the
-/// logs that the sysadmin reads.
+/// file that the sysadmin reads.
 #[test]
 fn a_line_break_in_a_value_stays_in_its_log() {
-    let (logger, log) = mem_logger(LogLevel::Info, LogFormat::Plain, None);
+    let (logger, log) = file_logger(LogLevel::Info, LogFormat::Plain);
 
     emit(&logger, || {
         tracing::info!("sequence {} created", "evil\nERROR fake log")
@@ -297,7 +424,7 @@ fn a_line_break_in_a_value_stays_in_its_log() {
 #[test]
 fn a_terminal_escape_in_a_value_is_escaped() {
     for format in [LogFormat::Plain, LogFormat::Pretty, LogFormat::Json] {
-        let (logger, log) = mem_logger(LogLevel::Info, format, None);
+        let (logger, log) = file_logger(LogLevel::Info, format);
 
         emit(&logger, || {
             tracing::info!(

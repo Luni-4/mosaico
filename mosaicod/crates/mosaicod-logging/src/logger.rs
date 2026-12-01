@@ -1,6 +1,7 @@
+use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
-#[cfg(test)]
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tracing::{Dispatch, Subscriber};
 use tracing_subscriber::EnvFilter;
@@ -11,7 +12,7 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::TryInitError;
 
-use crate::{LogFormat, LogLevel, LoggerConfig};
+use crate::{Destination, LogFormat, LogLevel, LoggerConfig};
 
 /// The prefix that all mosaicod crate names start with.
 ///
@@ -28,12 +29,13 @@ const NO_COLOR_VAR: &str = "NO_COLOR";
 /// adds to the level of the configuration, see [`with_level`].
 pub const RUST_LOG_VAR: &str = "RUST_LOG";
 
-/// Receives the logs and writes them to the standard output.
+/// Receives the logs and writes them to the destination of a [`LoggerConfig`].
 ///
 /// Call [`Logger::install`] once at startup, so every `tracing` macro of the process,
 /// like `tracing::info!`, goes through this logger.
 pub struct Logger {
     dispatch: Dispatch,
+    file: Option<LogFile>,
     /// The warning about a `RUST_LOG` that we ignored because it is invalid. We can only
     /// report it once the logger is installed.
     ignored_filter: Option<String>,
@@ -41,20 +43,36 @@ pub struct Logger {
 
 impl Logger {
     /// Creates a logger for `cfg`.
-    pub fn new(cfg: &LoggerConfig) -> Self {
-        Self::with_writer(
-            cfg,
-            std::env::var(RUST_LOG_VAR).ok().as_deref(),
-            LogWriter::Stdout,
-        )
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogFileError`] when the destination is a file that can't be opened,
+    /// for example because its directory is missing or we lack the permission.
+    pub fn new(cfg: &LoggerConfig) -> Result<Self, LogFileError> {
+        Self::with_filter(cfg, std::env::var(RUST_LOG_VAR).ok().as_deref())
     }
 
-    /// Same as [`Self::new`], but takes the value of [`RUST_LOG_VAR`] and the place
-    /// that receives the logs as arguments, so tests can read the logs without changing
-    /// the environment of the process.
-    pub(crate) fn with_writer(cfg: &LoggerConfig, filter: Option<&str>, writer: LogWriter) -> Self {
-        // Only terminals show colors, so a pipe like `docker logs` gets plain text.
-        // `NO_COLOR` turns them off on a terminal too.
+    /// Same as [`Self::new`], but takes the value of [`RUST_LOG_VAR`] as an argument, so
+    /// tests do not have to change the environment of the process.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new`].
+    pub(crate) fn with_filter(
+        cfg: &LoggerConfig,
+        filter: Option<&str>,
+    ) -> Result<Self, LogFileError> {
+        let file = match &cfg.destination {
+            Destination::Stdout => None,
+            Destination::File(path) => Some(LogFile::open(path)?),
+        };
+        let writer = match &file {
+            None => LogWriter::Stdout,
+            Some(file) => LogWriter::File(file.clone()),
+        };
+
+        // Only terminals show colors, so a pipe like `docker logs` or a file gets plain
+        // text. `NO_COLOR` turns them off on a terminal too.
         let ansi = cfg.format == LogFormat::Pretty
             && matches!(writer, LogWriter::Stdout)
             && io::stdout().is_terminal()
@@ -84,10 +102,16 @@ impl Logger {
             .with(filter)
             .with(output_layer(cfg.format, ansi, writer));
 
-        Self {
+        Ok(Self {
             dispatch: Dispatch::new(subscriber),
+            file,
             ignored_filter,
-        }
+        })
+    }
+
+    /// The log file of this logger, or `None` when the logs go to the standard output.
+    pub fn file(&self) -> Option<&LogFile> {
+        self.file.as_ref()
     }
 
     /// The tracing dispatcher behind this logger, so tests can use a logger without
@@ -205,37 +229,63 @@ fn global_levels(rust_log: &str) -> impl Iterator<Item = LevelFilter> + '_ {
         .filter_map(|directive| directive.trim().parse::<LevelFilter>().ok())
 }
 
+/// The log file.
+///
+/// Clones share the same file, so the logger sees the file opened by any clone.
+#[derive(Clone)]
+pub struct LogFile(Arc<LogFileInner>);
+
+struct LogFileInner {
+    path: PathBuf,
+    file: File,
+}
+
+impl LogFile {
+    /// Opens `path`. A relative path starts from the current directory, and we keep
+    /// it absolute, so the path we report names the file even if the current
+    /// directory changes later.
+    fn open(path: &Path) -> Result<Self, LogFileError> {
+        let path = std::path::absolute(path).map_err(|source| LogFileError {
+            path: path.to_owned(),
+            source,
+        })?;
+        let file = open_log_file(&path)?;
+        Ok(Self(Arc::new(LogFileInner { path, file })))
+    }
+
+    /// The path of the log file.
+    pub fn path(&self) -> &Path {
+        &self.0.path
+    }
+}
+
 /// Gives the formatter a place to write each log.
 ///
 /// The formatter asks for a writer at every log. A boxed writer would allocate memory
-/// each time, while this enum only takes the stdout handle.
-pub(crate) enum LogWriter {
+/// each time, while this enum only borrows the file or takes the stdout handle.
+enum LogWriter {
     Stdout,
-    /// A buffer in memory, so tests can read the logs.
-    #[cfg(test)]
-    Memory(Arc<Mutex<Vec<u8>>>),
+    File(LogFile),
 }
 
 /// The writer of one log.
-pub(crate) enum LogOutput {
+enum LogOutput<'a> {
     Stdout(io::Stdout),
-    #[cfg(test)]
-    Memory(Arc<Mutex<Vec<u8>>>),
+    File(&'a File),
 }
 
-impl MakeWriter<'_> for LogWriter {
-    type Writer = LogOutput;
+impl<'a> MakeWriter<'a> for LogWriter {
+    type Writer = LogOutput<'a>;
 
-    fn make_writer(&self) -> Self::Writer {
+    fn make_writer(&'a self) -> Self::Writer {
         match self {
             Self::Stdout => LogOutput::Stdout(io::stdout()),
-            #[cfg(test)]
-            Self::Memory(buf) => LogOutput::Memory(Arc::clone(buf)),
+            Self::File(file) => LogOutput::File(&file.0.file),
         }
     }
 }
 
-impl Write for LogOutput {
+impl Write for LogOutput<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.write_all(buf)?;
         Ok(buf.len())
@@ -247,19 +297,14 @@ impl Write for LogOutput {
         let buf = escape_line_breaks(buf);
         match self {
             Self::Stdout(stdout) => stdout.write_all(&buf),
-            #[cfg(test)]
-            Self::Memory(mem) => {
-                mem.lock().unwrap().extend_from_slice(&buf);
-                Ok(())
-            }
+            Self::File(file) => file.write_all(&buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Stdout(stdout) => stdout.flush(),
-            #[cfg(test)]
-            Self::Memory(_) => Ok(()),
+            Self::File(file) => file.flush(),
         }
     }
 }
@@ -297,6 +342,36 @@ fn escape_line_breaks(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(escaped)
 }
 
+/// Opens `path` to add logs at its end, and creates it when missing. We never remove
+/// what the file already holds, because it might be kept for legal compliance.
+///
+/// On Unix, a new file is readable only by its owner and its group, because the logs
+/// can hold the users and the resources they access. An existing file keeps its
+/// permissions, so the sysadmin can choose them.
+fn open_log_file(path: &Path) -> Result<File, LogFileError> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, LOG_FILE_MODE);
+    options.open(path).map_err(|source| LogFileError {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// The permissions of a new log file: the owner reads and writes it, the group reads
+/// it, and the others can't access it.
+#[cfg(unix)]
+const LOG_FILE_MODE: u32 = 0o640;
+
+/// The log file can't be opened.
+#[derive(Debug, thiserror::Error)]
+#[error("unable to open the log file {}: {source}", path.display())]
+pub struct LogFileError {
+    pub path: PathBuf,
+    pub source: io::Error,
+}
+
 #[cfg(test)]
 mod level_tests {
     use std::sync::Mutex;
@@ -323,7 +398,7 @@ mod level_tests {
     impl<'a> MakeWriter<'a> for Writes {
         type Writer = Self;
 
-        fn make_writer(&self) -> Self::Writer {
+        fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
     }

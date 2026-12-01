@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZero;
+use std::path::PathBuf;
 
 use mosaicod_core::error;
 use mosaicod_logging::{LogFormat, LogLevel};
@@ -141,6 +142,10 @@ pub struct Params {
 
     /// Log output format.
     pub log_format: Param<LogFormat>,
+
+    /// Path of the log file. When set, the services log there instead of the standard
+    /// output. `None` when unset.
+    pub log_file: Param<Option<PathBuf>>,
 
     /// Host address the server listens on.
     pub host: Param<IpAddr>,
@@ -283,6 +288,12 @@ mod tests {
             ),
             log_level: param(DEFAULT_LOG_LEVEL),
             log_format: param(DEFAULT_LOG_FORMAT),
+            log_file: Param::unset_by_default(
+                "TEST_ENV_VAR",
+                &Env::ignored(),
+                None,
+                mosaicod_logging::log_file_path,
+            ),
             host: param(DEFAULT_HOST),
             port: param(DEFAULT_PORT),
             tls_enabled: param(DEFAULT_TLS_ENABLED),

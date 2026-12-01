@@ -20,6 +20,15 @@ pub struct Cli {
 impl CommandLine for Cli {
     type Command = Commands;
 
+    fn is_service(&self) -> bool {
+        // No wildcard, so a new variant of `Commands` doesn't compile until we decide
+        // whether it is a service.
+        match self.cmd {
+            Commands::Service(_) => true,
+            Commands::Utility(_) | Commands::ApiKey(_) | Commands::Hook(_) => false,
+        }
+    }
+
     fn into_parts(self) -> (GlobalArgs, Commands) {
         (self.global, self.cmd)
     }
@@ -76,6 +85,8 @@ mod tests {
         assert!(cli.global.config.is_none());
         assert!(cli.global.log_format.is_none());
         assert!(cli.global.log_level.is_none());
+        assert!(cli.global.log_file.is_none());
+        assert!(!cli.global.log_stdout);
     }
 
     #[test]
@@ -87,6 +98,8 @@ mod tests {
             "json",
             "--log-level",
             "debug",
+            "--log-file",
+            "/var/log/mosaicod.log",
             "server",
         ]);
 
@@ -96,6 +109,20 @@ mod tests {
         );
         assert!(matches!(cli.global.log_format, Some(LogFormat::Json)));
         assert!(matches!(cli.global.log_level, Some(LogLevel::Debug)));
+        assert_eq!(
+            cli.global.log_file,
+            Some(std::path::PathBuf::from("/var/log/mosaicod.log"))
+        );
+    }
+
+    /// Only the services follow the log file of the configuration, so a utility
+    /// command run by hand never creates it with the wrong owner.
+    #[test]
+    fn only_services_are_services() {
+        assert!(parse(&["server"]).is_service());
+        assert!(parse(&["cleanup"]).is_service());
+        assert!(parse(&["store-optimizer"]).is_service());
+        assert!(!parse(&["api-key", "list"]).is_service());
     }
 
     /// The flags ignore case, like the variables and the config file.
@@ -105,6 +132,43 @@ mod tests {
 
         assert!(matches!(cli.global.log_level, Some(LogLevel::Info)));
         assert!(matches!(cli.global.log_format, Some(LogFormat::Json)));
+    }
+
+    #[test]
+    fn log_stdout_is_set_by_its_flag() {
+        assert!(parse(&["--log-stdout", "server"]).global.log_stdout);
+    }
+
+    /// A run can't ask for both destinations.
+    #[test]
+    fn log_stdout_conflicts_with_log_file() {
+        let result = Cli::try_parse_from([
+            "mosaicod",
+            "--log-stdout",
+            "--log-file",
+            "/tmp/mosaicod.log",
+            "server",
+        ]);
+
+        assert!(result.is_err());
+    }
+
+    /// The flag reads the path like the variable and the config file do.
+    #[test]
+    fn the_log_file_flag_is_trimmed() {
+        let cli = parse(&["--log-file", " /var/log/mosaicod.log ", "server"]);
+
+        assert_eq!(
+            cli.global.log_file,
+            Some(std::path::PathBuf::from("/var/log/mosaicod.log"))
+        );
+    }
+
+    #[test]
+    fn an_empty_log_file_is_an_error() {
+        let result = Cli::try_parse_from(["mosaicod", "--log-file", "", "server"]);
+
+        assert!(result.is_err());
     }
 
     #[test]

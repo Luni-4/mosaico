@@ -24,15 +24,15 @@ impl std::str::FromStr for LogLevel {
     }
 }
 
-/// The format in which logs are written.
+/// The format in which logs are written, on the standard output or in a file.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
     /// One JSON object per line, for tools that process the logs.
     Json,
-    /// Colored text, for reading in a terminal. Without a terminal, like in a pipe, or
-    /// with `NO_COLOR` set, it is the same as [`LogFormat::Plain`].
+    /// Colored text, for reading in a terminal. Without a terminal, like in a file or a
+    /// pipe, or with `NO_COLOR` set, it is the same as [`LogFormat::Plain`].
     Pretty,
-    /// Text without colors.
+    /// Text without colors, for files and terminals without colors.
     Plain,
 }
 

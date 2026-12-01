@@ -278,3 +278,5 @@ Each `mosaicod` command shares the following common options:
 | `--config <PATH>` | See [config file](config.md#locating-the-file) | Path to a `config.toml` file. |
 | `--log-format <LOG_FORMAT>` | `MOSAICOD_LOG_FORMAT`, then `pretty` | Set the log output format. Available values are: `json`, `pretty`, `plain`|
 | `--log-level <LOG_LEVEL>` | `MOSAICOD_LOG_LEVEL`, then `warning` | Set the log level. Possible values: warning, info, debug |
+| `--log-file <FILE>` | For the services, `MOSAICOD_LOG_FILE`, then the standard output. For the other commands, the standard output | Write the logs to this file instead of the standard output. See [which commands use the log file](env.md#which-commands-use-the-log-file) |
+| `--log-stdout` | Off | Write the logs to the standard output, even when `MOSAICOD_LOG_FILE` or the config file sets a log file. Can't be combined with `--log-file` |

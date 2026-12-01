@@ -2831,7 +2831,9 @@ name = "mosaicod-logging"
 version = "0.10.0"
 dependencies = [
  "clap",
+ "log",
  "serde_json",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
 ]

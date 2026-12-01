@@ -6,12 +6,13 @@
 //! parsed command line to [`start`] through [`CommandLine`]. Every command implements
 //! [`Execute`].
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
 use mosaicod_config::{self as config, default};
 use mosaicod_core::{self as core, error::PublicResult as Result};
-use mosaicod_logging::{self as logging, Logger, LoggerConfig};
+use mosaicod_logging::{self as logging, Destination, Logger, LoggerConfig};
 use tracing::debug;
 
 use crate::{common, print};
@@ -33,10 +34,30 @@ pub struct GlobalArgs {
     /// Set the log level. Defaults to MOSAICOD_LOG_LEVEL, then `warning`.
     #[arg(long, global = true, ignore_case = true)]
     pub log_level: Option<logging::LogLevel>,
+
+    /// Write the logs to this file instead of the standard output. For the services, it
+    /// defaults to MOSAICOD_LOG_FILE. The other commands log to the standard output
+    /// unless this flag is given.
+    #[arg(long, global = true, value_name = "FILE", value_parser = parse_log_file)]
+    pub log_file: Option<PathBuf>,
+
+    /// Write the logs to the standard output, even when MOSAICOD_LOG_FILE or the config
+    /// file sets a log file.
+    #[arg(long, global = true, conflicts_with = "log_file")]
+    pub log_stdout: bool,
+}
+
+/// Reads the path of `--log-file` with [`logging::log_file_path`], like the variable and
+/// the config file. A blank path is an error here rather than unset, because a flag is
+/// given on purpose.
+fn parse_log_file(s: &str) -> std::result::Result<PathBuf, String> {
+    logging::log_file_path(s).ok_or_else(|| "the path is empty".to_owned())
 }
 
 /// What the global flags resolved to, for the command being run.
 pub struct Context {
+    /// Whether the standard output carries JSON logs, so commands must not print
+    /// text there, like the startup banner. It is `false` when the logs go to a file.
     pub is_json_output: bool,
 }
 
@@ -53,6 +74,16 @@ pub trait Execute {
 pub trait CommandLine {
     type Command: Execute;
 
+    /// Whether the command is a service, which runs until it is stopped, like the
+    /// server. Only services follow the log file of the configuration, see
+    /// [`resolve_destination`].
+    ///
+    /// The binary answers it, because its enum of commands already groups the
+    /// services, so a single match covers every command. Write that match without a
+    /// wildcard, so a new command doesn't compile until it is classified, otherwise a
+    /// new service would quietly ignore the configured log file.
+    fn is_service(&self) -> bool;
+
     fn into_parts(self) -> (GlobalArgs, Self::Command);
 }
 
@@ -60,9 +91,10 @@ pub trait CommandLine {
 /// sources of `config`, sets up the logger, then executes it. On error, prints it and
 /// returns a failure exit code.
 pub fn start(config: config::ConfigBuilder, cli: impl CommandLine) -> ExitCode {
+    let is_service = cli.is_service();
     let (args, command) = cli.into_parts();
 
-    match init(config, &args).and_then(|ctx| command.execute(&ctx)) {
+    match init(config, &args, is_service).and_then(|ctx| command.execute(&ctx)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             print::error(e);
@@ -73,7 +105,7 @@ pub fn start(config: config::ConfigBuilder, cli: impl CommandLine) -> ExitCode {
 
 /// Prepares the process to run a command: pins the startup time, loads the configuration
 /// from the sources of `config` and sets up the logger.
-fn init(config: config::ConfigBuilder, args: &GlobalArgs) -> Result<Context> {
+fn init(config: config::ConfigBuilder, args: &GlobalArgs, is_service: bool) -> Result<Context> {
     common::pin_startup_time();
 
     common::load_config(config, args.config.as_deref())?;
@@ -82,14 +114,136 @@ fn init(config: config::ConfigBuilder, args: &GlobalArgs) -> Result<Context> {
     let log_format = args.log_format.unwrap_or(params.log_format.value);
     let log_level = args.log_level.unwrap_or(params.log_level.value);
 
-    print::set_colors(log_format);
-    Logger::new(&LoggerConfig::new(log_level, log_format))
+    let destination = resolve_destination(args, params.log_file.value.as_deref(), is_service);
+    let is_stdout = destination == Destination::Stdout;
+
+    // The log format describes the logs, so it only sets the colors of the terminal
+    // when the logs share it with the startup banner.
+    if is_stdout {
+        print::set_colors(log_format);
+    }
+
+    let logger_config = LoggerConfig::new(log_level, log_format, destination);
+    // The error names the setting that gave the path: the flag, the key of the config
+    // file or the variable.
+    let logger = Logger::new(&logger_config).map_err(|e| {
+        let setting = match args.log_file {
+            Some(_) => "--log-file".to_owned(),
+            None if params.log_file.from_file => "logging.file".to_owned(),
+            None => params.log_file.env.clone(),
+        };
+        core::Error::invalid_configuration(setting, e.to_string())
+    })?;
+    logger
         .install()
         .map_err(|e| core::Error::internal(Some(format!("unable to set up the logger: {e}"))))?;
 
     debug!("{:#?}", params);
 
     Ok(Context {
-        is_json_output: matches!(log_format, logging::LogFormat::Json),
+        is_json_output: log_format == logging::LogFormat::Json && is_stdout,
     })
+}
+
+/// Where the logs of a command go.
+///
+/// `--log-stdout` and `--log-file` decide first. Without them, a service logs to
+/// `configured_file`, the path of `MOSAICOD_LOG_FILE` or the config file, when it is
+/// set, and to the standard output otherwise.
+///
+/// The other commands log to the standard output unless `--log-file` is given. An admin
+/// often runs them by hand, maybe as root, so following the file of the service would
+/// create it with the wrong owner, and the service could no longer open it. It would
+/// also hide the logs of the command from the terminal that runs it.
+fn resolve_destination(
+    args: &GlobalArgs,
+    configured_file: Option<&Path>,
+    is_service: bool,
+) -> Destination {
+    if args.log_stdout {
+        return Destination::Stdout;
+    }
+    match (&args.log_file, configured_file) {
+        (Some(path), _) => Destination::File(path.clone()),
+        (None, Some(path)) if is_service => Destination::File(path.to_owned()),
+        _ => Destination::Stdout,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIGURED_PATH: &str = "/var/log/mosaicod.log";
+
+    /// The path of `MOSAICOD_LOG_FILE` or the config file.
+    fn configured() -> Option<&'static Path> {
+        Some(Path::new(CONFIGURED_PATH))
+    }
+
+    /// The global flags with only the log destination flags set.
+    fn flags(file: Option<&str>, stdout: bool) -> GlobalArgs {
+        GlobalArgs {
+            config: None,
+            log_format: None,
+            log_level: None,
+            log_file: file.map(PathBuf::from),
+            log_stdout: stdout,
+        }
+    }
+
+    /// Use case: the config file sets a log file, and the service logs there.
+    #[test]
+    fn a_service_follows_the_configured_file() {
+        assert_eq!(
+            resolve_destination(&flags(None, false), configured(), true),
+            Destination::File(CONFIGURED_PATH.into())
+        );
+    }
+
+    #[test]
+    fn without_a_file_a_service_logs_to_stdout() {
+        assert_eq!(
+            resolve_destination(&flags(None, false), None, true),
+            Destination::Stdout
+        );
+    }
+
+    /// Use case: an admin runs a utility command by hand, maybe as root, so it must not
+    /// create or write the log file of the service.
+    #[test]
+    fn a_utility_command_ignores_the_configured_file() {
+        assert_eq!(
+            resolve_destination(&flags(None, false), configured(), false),
+            Destination::Stdout
+        );
+    }
+
+    /// Use case: an admin wants the logs of a utility command in a file anyway.
+    #[test]
+    fn a_utility_command_follows_the_file_flag() {
+        assert_eq!(
+            resolve_destination(&flags(Some("/tmp/api-key.log"), false), configured(), false),
+            Destination::File("/tmp/api-key.log".into())
+        );
+    }
+
+    /// Use case: the config file sets a log file, but this run of the service must log
+    /// to the terminal.
+    #[test]
+    fn the_stdout_flag_overrides_the_configured_file() {
+        assert_eq!(
+            resolve_destination(&flags(None, true), configured(), true),
+            Destination::Stdout
+        );
+    }
+
+    /// Use case: this run of the service writes to another file than the configured one.
+    #[test]
+    fn the_file_flag_overrides_the_configured_file() {
+        assert_eq!(
+            resolve_destination(&flags(Some("/tmp/debug.log"), false), configured(), true),
+            Destination::File("/tmp/debug.log".into())
+        );
+    }
 }

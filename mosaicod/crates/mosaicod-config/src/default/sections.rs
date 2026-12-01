@@ -119,6 +119,7 @@ pub struct LoggingConfig {
     pub level: Option<LogLevel>,
     #[serde(deserialize_with = "deserialize_from_str")]
     pub format: Option<LogFormat>,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -237,6 +238,7 @@ mod tests {
             [logging]
             level = "debug"
             format = "json"
+            file = "/var/log/mosaicod.log"
 
             [usage_reporting]
             enabled = false
@@ -262,6 +264,7 @@ mod tests {
         assert_eq!(cfg.database.max_connections, NonZero::new(25));
         assert_eq!(cfg.logging.level, Some(LogLevel::Debug));
         assert_eq!(cfg.logging.format, Some(LogFormat::Json));
+        assert_eq!(cfg.logging.file.as_deref(), Some("/var/log/mosaicod.log"));
         assert_eq!(cfg.usage_reporting.enabled, Some(false));
     }
 

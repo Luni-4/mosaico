@@ -129,6 +129,12 @@ fn build_params(env: &Env, cfg: &ConfigFile, skip_db_config: bool) -> error::Pub
             cfg.logging.format,
             DEFAULT_LOG_FORMAT,
         )?,
+        log_file: Param::unset_by_default(
+            "MOSAICOD_LOG_FILE",
+            env,
+            cfg.logging.file.as_deref(),
+            mosaicod_logging::log_file_path,
+        ),
 
         // server
         host: Param::optional("MOSAICOD_HOST", env, cfg.server.host, DEFAULT_HOST)?,
@@ -387,6 +393,7 @@ mod tests {
             logging: LoggingConfig {
                 level: Some(LogLevel::Debug),
                 format: Some(LogFormat::Json),
+                file: Some("/var/log/mosaicod.log".to_owned()),
             },
             usage_reporting: UsageReportingConfig {
                 enabled: Some(false),
@@ -446,8 +453,43 @@ mod tests {
 
         assert_eq!(p.log_level.value, LogLevel::Debug);
         assert_eq!(p.log_format.value, LogFormat::Json);
+        assert_eq!(
+            p.log_file.value.as_deref(),
+            Some(std::path::Path::new("/var/log/mosaicod.log"))
+        );
 
         assert!(!p.usage_reporting_enabled.value);
+    }
+
+    #[test]
+    fn no_log_file_by_default() {
+        let p = params_from(ConfigFile::default());
+
+        assert!(p.log_file.value.is_none());
+    }
+
+    /// A blank path in the config file counts as unset, and a space copied around the
+    /// path is a mistake, not part of the name.
+    #[test]
+    fn the_configured_log_file_is_trimmed() {
+        let with_file = |file: &str| {
+            params_from(ConfigFile {
+                logging: LoggingConfig {
+                    file: Some(file.to_owned()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+
+        assert!(with_file("  ").log_file.value.is_none());
+        assert_eq!(
+            with_file(" /var/log/mosaicod.log ")
+                .log_file
+                .value
+                .as_deref(),
+            Some(std::path::Path::new("/var/log/mosaicod.log"))
+        );
     }
 
     #[test]
