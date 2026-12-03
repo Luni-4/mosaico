@@ -2746,9 +2746,12 @@ name = "mosaicod-db"
 version = "0.10.0"
 dependencies = [
  "chrono",
+ "futures",
+ "log",
  "mosaicod-core",
  "mosaicod-marshal",
  "mosaicod-query",
+ "mosaicod-telemetry",
  "serde_json",
  "sqlx",
  "tokio",
@@ -2977,17 +2980,20 @@ dependencies = [
 name = "mosaicod-store"
 version = "0.10.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "chrono",
  "datafusion",
  "futures",
  "mosaicod-core",
+ "mosaicod-telemetry",
  "object_store",
  "reqwest",
  "rustls",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
 ]
 
@@ -3018,6 +3024,8 @@ name = "mosaicod-telemetry"
 version = "0.10.0"
 dependencies = [
  "bytes",
+ "datafusion-common-runtime",
+ "futures",
  "http",
  "http-body",
  "mosaicod-core",

@@ -10,9 +10,11 @@ license.workspace = true
 name = "mosaicod_telemetry"
 
 [features]
-# Exports metrics, traces and optionally logs over OTLP. Without it, nothing of
-# OpenTelemetry is compiled.
+# Records and exports metrics, traces and optionally logs over OTLP. Without it, the API of
+# `metrics` is empty and nothing of OpenTelemetry is compiled.
 otel = [
+    "dep:datafusion-common-runtime",
+    "dep:futures",
     "dep:http",
     "dep:http-body",
     "dep:opentelemetry",
@@ -32,6 +34,8 @@ mosaicod-core = { workspace = true }
 tower = { workspace = true }
 tracing = { workspace = true }
 
+datafusion-common-runtime = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true, features = ["trace", "metrics"] }

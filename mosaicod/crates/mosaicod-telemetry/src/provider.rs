@@ -13,7 +13,10 @@ use tracing_subscriber::{
     filter::{LevelFilter, Targets},
 };
 
-use crate::{METER_NAME, RPC_SPAN_TARGET};
+use crate::{
+    CLIENT_SPAN_TARGET, METER_NAME, RPC_SPAN_TARGET,
+    pool::{ACQUIRE_TARGET, PoolWaitLayer},
+};
 
 const OTEL_SDK_DISABLED: &str = "OTEL_SDK_DISABLED";
 const OTEL_EXPORTER_OTLP_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -116,6 +119,7 @@ impl Telemetry {
                 .build();
 
             global::set_text_map_propagator(TraceContextPropagator::new());
+            crate::spawn::install();
             global::set_tracer_provider(provider.clone());
             telemetry.tracer_provider = Some(provider);
         }
@@ -163,14 +167,16 @@ impl Telemetry {
     /// enabled.
     ///
     /// The layer has its own filter, independent from the log level: it records `mosaico*`
-    /// spans and events at `INFO` and above, and the spans created by
-    /// [`RpcLayer`](crate::RpcLayer).
+    /// spans and events at `INFO` and above, the spans created by
+    /// [`RpcLayer`](crate::RpcLayer), and the client spans of the database and the object
+    /// store.
     fn tracing_layer(&self) -> Option<ExtraLogLayer> {
         let provider = self.tracer_provider.as_ref()?;
 
         let filter = Targets::new()
             .with_target("mosaico", tracing::Level::INFO)
-            .with_target(RPC_SPAN_TARGET, tracing::Level::INFO);
+            .with_target(RPC_SPAN_TARGET, tracing::Level::INFO)
+            .with_target(CLIENT_SPAN_TARGET, tracing::Level::INFO);
 
         // Thread attributes mean little for async tasks that move between worker threads,
         // and `busy_ns`/`idle_ns` read the clock on every poll. Both cost allocations on
@@ -189,9 +195,21 @@ impl Telemetry {
     pub fn log_telemetry(&self) -> LogTelemetry {
         LogTelemetry {
             tracing: self.tracing_layer(),
+            metrics: self.metrics_layer(),
             export: self.logs_layer(),
             trace_id: self.trace_id_fn(),
         }
+    }
+
+    /// Returns the `tracing` layer that turns the connection acquire events of `sqlx` into
+    /// the `db.client.connection.wait_time` histogram, if metrics are enabled.
+    fn metrics_layer(&self) -> Option<ExtraLogLayer> {
+        self.meter_provider.as_ref()?;
+
+        let filter = Targets::new().with_target(ACQUIRE_TARGET, LevelFilter::TRACE);
+        let layer = PoolWaitLayer::new(&global::meter(METER_NAME)).with_filter(filter);
+
+        Some(Box::new(layer))
     }
 
     /// Returns the function that reads the trace ID of the current request, if traces are
@@ -331,6 +349,7 @@ mod tests {
         assert!(telemetry.tracing_layer().is_none());
         assert!(telemetry.logs_layer().is_none());
         assert!(telemetry.trace_id_fn().is_none());
+        assert!(telemetry.metrics_layer().is_none());
     }
 
     /// Returns a telemetry instance that exports logs and spans to the in-memory exporters.
@@ -430,5 +449,25 @@ mod tests {
 
         let exported = spans.get_finished_spans().unwrap();
         assert_eq!(exported[0].span_context.trace_id().to_string(), inside);
+    }
+
+    #[test]
+    fn client_spans_are_recorded() {
+        use tracing_subscriber::prelude::*;
+
+        let (telemetry, _, spans) = in_memory_telemetry();
+        let subscriber = tracing_subscriber::registry().with(telemetry.tracing_layer());
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info_span!(target: "otel::client::db", "postgresql", otel.kind = "client")
+                .in_scope(|| {});
+        });
+
+        let exported = spans.get_finished_spans().unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(
+            exported[0].span_kind,
+            opentelemetry::trace::SpanKind::Client
+        );
     }
 }

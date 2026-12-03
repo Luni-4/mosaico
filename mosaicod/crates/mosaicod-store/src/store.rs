@@ -15,6 +15,8 @@ use thiserror::Error;
 use tracing::trace;
 use url::Url;
 
+use crate::InstrumentedStore;
+
 #[derive(Error, Debug)]
 pub enum Error {
     #[error("storage backend error")]
@@ -307,8 +309,9 @@ impl Store {
             Error::DirCreationFailed(path.as_ref().to_string_lossy().to_string(), e)
         })?;
 
-        let storage =
-            Arc::new(LocalFileSystem::new_with_prefix(path.as_ref())?.with_automatic_cleanup(true));
+        let storage = Arc::new(InstrumentedStore::new(
+            LocalFileSystem::new_with_prefix(path.as_ref())?.with_automatic_cleanup(true),
+        ));
 
         // Here we use unwrap since `file://` IS a valid url
         let bucket_url = Url::parse("file://").unwrap();
@@ -364,7 +367,7 @@ impl Store {
             s3_builder = s3_builder.with_region(region);
         }
 
-        let storage = Arc::new(s3_builder.build()?);
+        let storage = Arc::new(InstrumentedStore::new(s3_builder.build()?));
 
         // Create object store registry (for datafusion support)
         let registry = Arc::new(DefaultObjectStoreRegistry::default());

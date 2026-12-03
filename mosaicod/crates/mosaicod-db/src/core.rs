@@ -10,6 +10,7 @@ use tracing::debug;
 use url::Url;
 
 use super::Error;
+use crate::trace::TracedExecutor;
 
 /// The concrete database type used throughout this module.
 pub type DatabaseType = sqlx::Postgres;
@@ -59,7 +60,7 @@ impl<'a> Tx<'a> {
 
 impl<'a> AsExec for Tx<'a> {
     fn as_exec(&mut self) -> impl sqlx::Executor<'_, Database = DatabaseType> {
-        &mut *self.inner
+        TracedExecutor(&mut *self.inner)
     }
 }
 
@@ -74,7 +75,7 @@ impl<'a> AsExec for Cx<'a> {
     /// Since the inner `Pool` itself typically fulfills the `Executor` contract,
     /// this method simply returns the reference to the internal resource.
     fn as_exec(&mut self) -> impl sqlx::Executor<'_, Database = DatabaseType> {
-        self.inner
+        TracedExecutor(self.inner)
     }
 }
 
@@ -117,8 +118,19 @@ impl Database {
 
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(config.max_connections)
+            // Every acquire emits an event with its wait, which `mosaicod-telemetry` turns
+            // into the `db.client.connection.wait_time` histogram. The log output filters
+            // out the `sqlx` targets, so these events are not printed.
+            .acquire_time_level(log::LevelFilter::Debug)
             .connect_with(connect_options)
             .await?;
+
+        let (size, idle) = (pool.clone(), pool.clone());
+        mosaicod_telemetry::metrics::register_pool(
+            move || size.size(),
+            move || idle.num_idle(),
+            config.max_connections,
+        );
 
         Ok(Self { pool })
     }

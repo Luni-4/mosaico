@@ -98,6 +98,7 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "logs"] }
 opentelemetry-http = { version = "0.33.1", default-features = false }
+# Implements the `ObjectStore` trait in mosaicod-store and the HTTP client of mosaicod-usage
 async-trait = { version = "0.1.92", default-features = false }
 
 # Protobuf schema codegen (mosaicod-proto)
@@ -117,6 +118,10 @@ pin-project-lite = { version = "0.2.17", default-features = false }
 # Telemetry, see mosaicod-telemetry
 opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
 tracing-opentelemetry = { version = "0.34.0", default-features = false }
+# Keeps the span of a call on the tasks of DataFusion, see mosaicod-telemetry
+datafusion-common-runtime = { version = "56.0.0", default-features = false }
+# Level of the connection acquire events of `sqlx`, see mosaicod-db
+log = { version = "0.4.35", default-features = false }
 
 [profile.release]
 strip = true    # Strip symbols from binary

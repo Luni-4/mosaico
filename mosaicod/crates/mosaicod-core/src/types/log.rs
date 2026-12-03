@@ -77,6 +77,9 @@ pub struct LogTelemetry {
     /// Installed with its own filter, independent from the log level, e.g. the layer that
     /// turns spans into OpenTelemetry spans.
     pub tracing: Option<ExtraLogLayer>,
+    /// Installed with its own filter, independent from the log level, e.g. the layer that
+    /// turns some events into metrics.
+    pub metrics: Option<ExtraLogLayer>,
     /// Sends the log lines somewhere else too, e.g. over OTLP. It gets the same filter as
     /// the log output, so it receives exactly the lines that are printed.
     pub export: Option<ExtraLogLayer>,
@@ -134,6 +137,7 @@ where
 
     let mut layers: Vec<ExtraLogLayer> = Vec::new();
     layers.extend(telemetry.tracing);
+    layers.extend(telemetry.metrics);
     layers.extend(
         telemetry
             .export
