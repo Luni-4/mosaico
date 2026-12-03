@@ -52,6 +52,8 @@ A variable set to an empty value (e.g. `MOSAICOD_STORE_BUCKET=`) is treated as u
 
 - <Link id="mosaicod-health-port" />`MOSAICOD_HEALTH_PORT`: Port of a plain-text server that serves only the gRPC health service, for probes that cannot use TLS, such as the `grpc` probes of Kubernetes. The main port serves the health service too, so without TLS the extra port only lets the probes keep the same port whether TLS is enabled or not. `0` disables it. Defaults to `0`.
 
+- <Link id="mosaicod-connect-timeout" />`MOSAICOD_CONNECT_TIMEOUT`: Seconds during which the server retries, every 5 seconds, to reach the object store and the database at startup. Once they pass, the server exits with an error that names the unreachable one. Errors that a retry cannot fix, such as wrong credentials, stop the startup at once. `0` retries without a limit. The server listens only once both are reachable, so on Kubernetes give it a startup probe that allows for the wait. Defaults to `60`.
+
 - <Link id="mosaicod-shutdown-delay" />`MOSAICOD_SHUTDOWN_DELAY`: Seconds between a termination signal and the start of the drain. During the delay, the health service already reports the server as not ready, so a load balancer can stop sending it new connections. A second signal stops the server at once. Defaults to `0`.
 
 - <Link id="mosaicod-max-connection-age" />`MOSAICOD_MAX_CONNECTION_AGE`: Seconds after which the server closes a connection, so the clients spread again across several replicas. The calls in progress finish first. `0` keeps connections open. Defaults to `0`.
