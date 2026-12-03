@@ -10,6 +10,7 @@ use mosaicod_db as db;
 use mosaicod_grpc as grpc;
 use mosaicod_os::local_hostname;
 use mosaicod_store as store;
+use mosaicod_telemetry::metrics;
 use signal_hook::{consts::SIGINT, consts::SIGTERM, iterator::Signals};
 use tracing::{debug, info, warn};
 
@@ -106,6 +107,8 @@ fn server(args: Server, ctx: &Context) -> Result<()> {
         );
     }
 
+    server.options.dependency_check(ctx.telemetry_enabled);
+
     // The first signal drains the server: the health service reports it as not ready, so
     // the Service of Kubernetes stops sending it connections, and after the delay the
     // server sends `GOAWAY` and waits for the calls in progress. A second signal stops it
@@ -138,6 +141,7 @@ fn server(args: Server, ctx: &Context) -> Result<()> {
             false,
         ))?
         .instance_id;
+    metrics::instance_registered(instance_id);
 
     // Held until the function returns. Dropping it waits for a task on `rt` to send what is
     // still queued, so it must drop before `rt`: locals drop in reverse order, and it is

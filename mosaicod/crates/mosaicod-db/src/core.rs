@@ -142,6 +142,12 @@ impl Database {
         Ok(())
     }
 
+    /// Checks that the database answers, with a query that reads no table.
+    pub async fn ping(&self) -> Result<(), Error> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Builds a transaction.
     ///
     /// This call should be used when performing **write** operations on the

@@ -9,6 +9,61 @@
 //! installed the meter provider. Until telemetry is enabled at runtime, they record into
 //! the no-op provider of OpenTelemetry.
 
+/// Method of a Flight data stream, which also sets its direction.
+#[derive(Clone, Copy, Debug)]
+pub enum FlightMethod {
+    /// A stream received from the client.
+    DoPut,
+    /// A stream sent to the client.
+    DoGet,
+}
+
+/// How a Flight data stream ended, when it reached its end.
+#[derive(Clone, Copy, Debug)]
+pub enum StreamOutcome {
+    Ok,
+    Error,
+}
+
+/// Why `AuthLayer` rejected a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthRejection {
+    /// The call carries no API key.
+    Missing,
+    /// The API key is not a valid token.
+    Malformed,
+    /// No API key is registered under the fingerprint of the token.
+    Unknown,
+    /// The fingerprint is registered, but the rest of the token does not match it.
+    PayloadMismatch,
+    /// The API key has expired.
+    Expired,
+    /// The API key could not be checked, for example because the database failed.
+    Error,
+}
+
+/// Why a hook event or a hook delivery failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookFailure {
+    /// The queue of events was full, so the event was dropped.
+    QueueFull,
+    /// The hooks could not be loaded from the database, so the event was dropped.
+    LoadHooks,
+    /// The event could not be serialized, so it was dropped.
+    Serialize,
+    /// The last attempt of a delivery got no response.
+    Transport,
+    /// The last attempt of a delivery got an error status.
+    Status,
+}
+
+/// A dependency that the dependency check probes.
+#[derive(Clone, Copy, Debug)]
+pub enum Dependency {
+    Database,
+    ObjectStore,
+}
+
 /// Measures the duration of an operation. Without the `otel` feature it is empty and
 /// reads no clock.
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +92,91 @@ pub fn store_request(operation: &'static str, timer: Timer, error_type: Option<&
     let _ = (operation, timer, error_type);
 }
 
+/// Counts one Flight message of a data stream, with its size in bytes.
+#[inline]
+pub fn flight_message(method: FlightMethod, bytes: usize) {
+    #[cfg(feature = "otel")]
+    imp::flight_message(method, bytes);
+    #[cfg(not(feature = "otel"))]
+    let _ = (method, bytes);
+}
+
+/// Counts one record batch of a data stream.
+#[inline]
+pub fn flight_batch(method: FlightMethod) {
+    #[cfg(feature = "otel")]
+    imp::flight_batch(method);
+    #[cfg(not(feature = "otel"))]
+    let _ = method;
+}
+
+/// Times one Flight data stream. If it is dropped before [`FlightStream::finish`], the
+/// stream counts as `cancelled`, since the client went away before its end.
+#[derive(Debug)]
+pub struct FlightStream {
+    #[cfg(feature = "otel")]
+    method: FlightMethod,
+    #[cfg(feature = "otel")]
+    timer: Timer,
+    #[cfg(feature = "otel")]
+    finished: bool,
+}
+
+impl FlightStream {
+    #[inline]
+    pub fn start(method: FlightMethod) -> Self {
+        #[cfg(not(feature = "otel"))]
+        let _ = method;
+
+        Self {
+            #[cfg(feature = "otel")]
+            method,
+            #[cfg(feature = "otel")]
+            timer: Timer::start(),
+            #[cfg(feature = "otel")]
+            finished: false,
+        }
+    }
+
+    #[inline]
+    pub fn finish(mut self, outcome: StreamOutcome) {
+        #[cfg(feature = "otel")]
+        {
+            self.finished = true;
+            imp::flight_stream(self.method, self.timer, outcome.as_str());
+        }
+        #[cfg(not(feature = "otel"))]
+        let _ = (&mut self, outcome);
+    }
+}
+
+#[cfg(feature = "otel")]
+impl Drop for FlightStream {
+    fn drop(&mut self) {
+        if !self.finished {
+            imp::flight_stream(self.method, self.timer, "cancelled");
+        }
+    }
+}
+
+/// Counts one call rejected by `AuthLayer`.
+#[inline]
+pub fn auth_rejection(reason: AuthRejection) {
+    #[cfg(feature = "otel")]
+    imp::auth_rejection(reason);
+    #[cfg(not(feature = "otel"))]
+    let _ = reason;
+}
+
+/// Counts one hook event or delivery that failed.
+#[inline]
+pub fn hook_failure(reason: HookFailure) {
+    #[cfg(feature = "otel")]
+    imp::hook_failure(reason);
+    #[cfg(not(feature = "otel"))]
+    let _ = reason;
+}
+
 /// Registers the gauges of the connection pool of the database. `size` and `idle` read the
 /// connections that the pool holds at each export, and `max` is its limit.
 pub fn register_pool(
@@ -50,22 +190,121 @@ pub fn register_pool(
     let _ = (size, idle, max);
 }
 
+/// Publishes the `instance_id` under which the process registered itself, the one that
+/// `mosaicod ps` lists, as the `mosaicod.instance.info` gauge. Its attribute links the
+/// telemetry of a pod to its row of `mosaicod ps`.
+pub fn instance_registered(instance_id: i32) {
+    #[cfg(feature = "otel")]
+    imp::instance_registered(instance_id);
+    #[cfg(not(feature = "otel"))]
+    let _ = instance_id;
+}
+
+/// Publishes the result of the last check of `dependency`.
+#[inline]
+pub fn dependency_up(dependency: Dependency, up: bool) {
+    #[cfg(feature = "otel")]
+    imp::dependency_up(dependency, up);
+    #[cfg(not(feature = "otel"))]
+    let _ = (dependency, up);
+}
+
+#[cfg(feature = "otel")]
+impl FlightMethod {
+    fn name(self) -> &'static str {
+        match self {
+            Self::DoPut => "DoPut",
+            Self::DoGet => "DoGet",
+        }
+    }
+
+    fn direction(self) -> &'static str {
+        match self {
+            Self::DoPut => "in",
+            Self::DoGet => "out",
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+impl StreamOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+impl AuthRejection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Malformed => "malformed",
+            Self::Unknown => "unknown",
+            Self::PayloadMismatch => "payload_mismatch",
+            Self::Expired => "expired",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+impl HookFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::QueueFull => "queue_full",
+            Self::LoadHooks => "load_hooks",
+            Self::Serialize => "serialize",
+            Self::Transport => "transport",
+            Self::Status => "status",
+        }
+    }
+}
+
+#[cfg(feature = "otel")]
+impl Dependency {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Database => "database",
+            Self::ObjectStore => "object_store",
+        }
+    }
+}
+
 #[cfg(feature = "otel")]
 pub(crate) mod imp {
-    use std::sync::LazyLock;
+    use std::sync::{
+        LazyLock,
+        atomic::{AtomicI64, Ordering},
+    };
 
-    use opentelemetry::{KeyValue, global, metrics::Histogram};
+    use opentelemetry::{
+        KeyValue, global,
+        metrics::{Counter, Histogram, ObservableGauge},
+    };
 
-    use super::Timer;
+    use super::{AuthRejection, Dependency, FlightMethod, HookFailure, Timer};
     use crate::{DURATION_BOUNDARIES_SECONDS, METER_NAME};
 
     /// Value of the `db.client.connection.pool.name` attribute. mosaicod has one pool.
     pub(crate) const POOL_NAME: &str = "mosaicod";
 
+    /// Value of a dependency gauge before its first check, which reports nothing.
+    const UNKNOWN: i64 = -1;
+
     static INSTRUMENTS: LazyLock<Instruments> = LazyLock::new(Instruments::new);
 
     struct Instruments {
         store_duration: Histogram<f64>,
+        flight_bytes: Counter<u64>,
+        flight_batches: Counter<u64>,
+        flight_duration: Histogram<f64>,
+        auth_rejections: Counter<u64>,
+        hook_failures: Counter<u64>,
+        dependencies: [AtomicI64; 2],
+        _dependency_up: ObservableGauge<i64>,
     }
 
     impl Instruments {
@@ -81,6 +320,49 @@ pub(crate) mod imp {
                     )
                     .with_unit("s")
                     .with_boundaries(DURATION_BOUNDARIES_SECONDS.to_vec())
+                    .build(),
+                flight_bytes: meter
+                    .u64_counter("mosaicod.flight.bytes")
+                    .with_description("Bytes of the Flight messages of the data streams.")
+                    .with_unit("By")
+                    .build(),
+                flight_batches: meter
+                    .u64_counter("mosaicod.flight.record_batches")
+                    .with_description("Record batches of the data streams.")
+                    .with_unit("{batch}")
+                    .build(),
+                flight_duration: meter
+                    .f64_histogram("mosaicod.flight.stream.duration")
+                    .with_description("Duration of the data streams, until their last message.")
+                    .with_unit("s")
+                    .with_boundaries(DURATION_BOUNDARIES_SECONDS.to_vec())
+                    .build(),
+                auth_rejections: meter
+                    .u64_counter("mosaicod.auth.rejections")
+                    .with_description("Calls rejected because of their API key, by reason.")
+                    .with_unit("{call}")
+                    .build(),
+                hook_failures: meter
+                    .u64_counter("mosaicod.hook.failures")
+                    .with_description("Hook events or deliveries that failed, by reason.")
+                    .with_unit("{failure}")
+                    .build(),
+                dependencies: [AtomicI64::new(UNKNOWN), AtomicI64::new(UNKNOWN)],
+                _dependency_up: meter
+                    .i64_observable_gauge("mosaicod.dependency.up")
+                    .with_description("Whether a dependency answers: 1 if it does, 0 otherwise.")
+                    .with_callback(|observer| {
+                        for dependency in [Dependency::Database, Dependency::ObjectStore] {
+                            let value = INSTRUMENTS.dependencies[dependency as usize]
+                                .load(Ordering::Relaxed);
+                            if value != UNKNOWN {
+                                observer.observe(
+                                    value,
+                                    &[KeyValue::new("dependency", dependency.as_str())],
+                                );
+                            }
+                        }
+                    })
                     .build(),
             }
         }
@@ -104,6 +386,65 @@ pub(crate) mod imp {
             ),
             None => INSTRUMENTS.store_duration.record(elapsed, &[operation]),
         }
+    }
+
+    fn flight_attributes(method: FlightMethod) -> [KeyValue; 2] {
+        [
+            KeyValue::new("rpc.method", method.name()),
+            KeyValue::new("direction", method.direction()),
+        ]
+    }
+
+    pub(super) fn flight_message(method: FlightMethod, bytes: usize) {
+        INSTRUMENTS.flight_bytes.add(
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            &flight_attributes(method),
+        );
+    }
+
+    pub(super) fn flight_batch(method: FlightMethod) {
+        INSTRUMENTS
+            .flight_batches
+            .add(1, &flight_attributes(method));
+    }
+
+    pub(super) fn flight_stream(method: FlightMethod, timer: Timer, outcome: &'static str) {
+        INSTRUMENTS.flight_duration.record(
+            seconds(timer),
+            &[
+                KeyValue::new("rpc.method", method.name()),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+
+    pub(super) fn auth_rejection(reason: AuthRejection) {
+        INSTRUMENTS
+            .auth_rejections
+            .add(1, &[KeyValue::new("reason", reason.as_str())]);
+    }
+
+    pub(super) fn hook_failure(reason: HookFailure) {
+        INSTRUMENTS
+            .hook_failures
+            .add(1, &[KeyValue::new("reason", reason.as_str())]);
+    }
+
+    pub(super) fn dependency_up(dependency: Dependency, up: bool) {
+        INSTRUMENTS.dependencies[dependency as usize].store(i64::from(up), Ordering::Relaxed);
+    }
+
+    pub(super) fn instance_registered(instance_id: i32) {
+        let attributes = [KeyValue::new(
+            "mosaicod.instance_id",
+            i64::from(instance_id),
+        )];
+
+        global::meter(METER_NAME)
+            .u64_observable_gauge("mosaicod.instance.info")
+            .with_description("Identifier of the process in `mosaicod ps`, always 1.")
+            .with_callback(move |observer| observer.observe(1, &attributes))
+            .build();
     }
 
     pub(super) fn register_pool(
@@ -167,7 +508,15 @@ mod tests {
 
         store_request("get", Timer::start(), None);
         store_request("get", Timer::start(), Some("not_found"));
+        flight_message(FlightMethod::DoPut, 100);
+        flight_batch(FlightMethod::DoGet);
+        FlightStream::start(FlightMethod::DoGet).finish(StreamOutcome::Ok);
+        drop(FlightStream::start(FlightMethod::DoPut));
+        auth_rejection(AuthRejection::Expired);
+        hook_failure(HookFailure::QueueFull);
+        dependency_up(Dependency::Database, true);
         register_pool(|| 4, || 3, 10);
+        instance_registered(42);
 
         provider.force_flush().unwrap();
 
@@ -190,8 +539,23 @@ mod tests {
                                 push(attrs(&mut dp.attributes()), format!("#{}", dp.count()));
                             }
                         }
+                        AggregatedMetrics::U64(MetricData::Sum(s)) => {
+                            for dp in s.data_points() {
+                                push(attrs(&mut dp.attributes()), dp.value().to_string());
+                            }
+                        }
                         AggregatedMetrics::I64(MetricData::Sum(s)) => {
                             for dp in s.data_points() {
+                                push(attrs(&mut dp.attributes()), dp.value().to_string());
+                            }
+                        }
+                        AggregatedMetrics::U64(MetricData::Gauge(g)) => {
+                            for dp in g.data_points() {
+                                push(attrs(&mut dp.attributes()), dp.value().to_string());
+                            }
+                        }
+                        AggregatedMetrics::I64(MetricData::Gauge(g)) => {
+                            for dp in g.data_points() {
                                 push(attrs(&mut dp.attributes()), dp.value().to_string());
                             }
                         }
@@ -208,6 +572,14 @@ mod tests {
                 "db.client.connection.count db.client.connection.pool.name=mosaicod,db.client.connection.state=idle = 3",
                 "db.client.connection.count db.client.connection.pool.name=mosaicod,db.client.connection.state=used = 1",
                 "db.client.connection.max db.client.connection.pool.name=mosaicod = 10",
+                "mosaicod.auth.rejections reason=expired = 1",
+                "mosaicod.dependency.up dependency=database = 1",
+                "mosaicod.flight.bytes direction=in,rpc.method=DoPut = 100",
+                "mosaicod.flight.record_batches direction=out,rpc.method=DoGet = 1",
+                "mosaicod.flight.stream.duration outcome=cancelled,rpc.method=DoPut = #1",
+                "mosaicod.flight.stream.duration outcome=ok,rpc.method=DoGet = #1",
+                "mosaicod.hook.failures reason=queue_full = 1",
+                "mosaicod.instance.info mosaicod.instance_id=42 = 1",
                 "mosaicod.store.request.duration error.type=not_found,operation=get = #1",
                 "mosaicod.store.request.duration operation=get = #1",
             ]

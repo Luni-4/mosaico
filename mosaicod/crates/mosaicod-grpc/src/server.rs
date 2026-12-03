@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tonic::transport::Server as TonicServer;
 use tracing::{debug, error, info, warn};
 
+use crate::dependency::dependency_check_loop;
 use crate::health;
 
 /// Mosaico server.
@@ -66,6 +67,9 @@ pub struct Options {
 
     /// Time that the calls in progress get once a connection reaches its maximum age.
     max_connection_age_grace: Option<Duration>,
+
+    /// Whether the dependency check runs, which only publishes a metric.
+    dependency_check: bool,
 }
 
 impl Options {
@@ -79,6 +83,7 @@ impl Options {
             health_port: None,
             max_connection_age: None,
             max_connection_age_grace: None,
+            dependency_check: false,
         }
     }
 
@@ -109,6 +114,12 @@ impl Options {
     pub fn max_connection_age(&mut self, age: Duration, grace: Option<Duration>) {
         self.max_connection_age = Some(age);
         self.max_connection_age_grace = grace;
+    }
+
+    /// Runs the periodic check of the database and of the object store, which publishes
+    /// the `mosaicod.dependency.up` metric. Enable it only when telemetry is on.
+    pub fn dependency_check(&mut self, enable: bool) {
+        self.dependency_check = enable;
     }
 }
 
@@ -163,6 +174,14 @@ impl Server {
             let db_reachable = heartbeat.db_reachable();
             let handle_heartbeat = rt.spawn(heartbeat.run(shutdown.token()));
 
+            let handle_dependencies = opts.dependency_check.then(|| {
+                rt.spawn(dependency_check_loop(
+                    server_db.clone(),
+                    server_store.clone(),
+                    shutdown.token(),
+                ))
+            });
+
             let draining = self.draining.subscribe();
 
             // Create a thread in tokio runtime to handle flight requests
@@ -189,6 +208,9 @@ impl Server {
 
             let _ = handle_flight.await;
             let _ = handle_heartbeat.await;
+            if let Some(handle) = handle_dependencies {
+                let _ = handle.await;
+            }
 
             Ok(())
         });

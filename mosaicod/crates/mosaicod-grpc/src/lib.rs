@@ -8,5 +8,6 @@
 //! gRPC health checking protocol (see [`health`]).
 pub mod health;
 
+mod dependency;
 mod server;
 pub use server::*;
