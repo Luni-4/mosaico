@@ -25,6 +25,7 @@ tonic = { workspace = true }
 tonic-health = { workspace = true }
 tower = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

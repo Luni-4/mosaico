@@ -2809,6 +2809,7 @@ dependencies = [
  "mosaicod-store",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tonic",
  "tonic-health",
  "tower",
