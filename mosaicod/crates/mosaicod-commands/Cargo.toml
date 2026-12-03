@@ -6,6 +6,10 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Exports the telemetry of the service commands over OTLP, see `start`.
+telemetry = ["mosaicod-telemetry/otel"]
+
 [dependencies]
 mosaicod-config = { workspace = true }
 mosaicod-core = { workspace = true }
@@ -17,6 +21,8 @@ mosaicod-os = { workspace = true }
 mosaicod-query = { workspace = true }
 mosaicod-task = { workspace = true }
 mosaicod-usage = { workspace = true }
+mosaicod-telemetry = { workspace = true }
+mosaicod-build = { workspace = true }
 
 clap = { workspace = true }
 tokio-util = { workspace = true }

@@ -296,6 +296,14 @@ fn build_params(env: &Env, cfg: &ConfigFile, skip_db_config: bool) -> error::Pub
 
         // usage reporting
         usage_reporting_enabled,
+
+        // OpenTelemetry
+        otel_enabled: Param::optional(
+            "MOSAICOD_OTEL_ENABLED",
+            env,
+            cfg.otel.enabled,
+            DEFAULT_OTEL_ENABLED,
+        )?,
     };
 
     params.validate()?;
@@ -426,6 +434,9 @@ mod tests {
             usage_reporting: UsageReportingConfig {
                 enabled: Some(false),
             },
+            otel: OtelConfig {
+                enabled: Some(true),
+            },
         };
 
         let p = build_params(&Env::ignored(), &config_file, false);
@@ -488,6 +499,8 @@ mod tests {
         assert_eq!(p.log_format.value, LogFormat::Json);
 
         assert!(!p.usage_reporting_enabled.value);
+
+        assert!(p.otel_enabled.value);
     }
 
     #[test]
@@ -495,5 +508,12 @@ mod tests {
         let p = params_from(ConfigFile::default());
 
         assert!(p.usage_reporting_enabled.value);
+    }
+
+    #[test]
+    fn otel_is_off_by_default() {
+        let p = params_from(ConfigFile::default());
+
+        assert!(!p.otel_enabled.value);
     }
 }

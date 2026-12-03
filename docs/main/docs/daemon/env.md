@@ -40,6 +40,10 @@ A variable set to an empty value (e.g. `MOSAICOD_STORE_BUCKET=`) is treated as u
 
 - <Link id="mosaicod-usage-reporting-enabled" />`MOSAICOD_USAGE_REPORTING_ENABLED`: Whether mosaicod sends usage reports to the Mosaico telemetry service. Defaults to `true`.
 
+## OpenTelemetry
+
+- <Link id="mosaicod-otel-enabled" />`MOSAICOD_OTEL_ENABLED`: Whether mosaicod exports metrics, traces and logs over OTLP to an OpenTelemetry Collector. It takes effect only when mosaicod is built with the `telemetry` feature, and the export is configured through the standard `OTEL_*` variables, such as `OTEL_EXPORTER_OTLP_ENDPOINT`. Defaults to `false`.
+
 ## Server
 
 - <Link id="mosaicod-host" />`MOSAICOD_HOST`: Host address the server listens on. Defaults to the loopback address `127.0.0.1`. Overridden by the `--host` CLI argument of the `server` command if set.

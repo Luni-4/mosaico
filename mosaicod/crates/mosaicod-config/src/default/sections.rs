@@ -28,6 +28,7 @@ pub struct ConfigFile {
     pub cleanup: CleanupConfig,
     pub logging: LoggingConfig,
     pub usage_reporting: UsageReportingConfig,
+    pub otel: OtelConfig,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -129,6 +130,12 @@ pub struct LoggingConfig {
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct UsageReportingConfig {
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct OtelConfig {
     pub enabled: Option<bool>,
 }
 
@@ -249,6 +256,9 @@ mod tests {
 
             [usage_reporting]
             enabled = false
+
+            [otel]
+            enabled = true
         "#;
         let path = write_temp_file("mosaicod_test_load_full.toml", toml);
 
@@ -277,6 +287,7 @@ mod tests {
         assert_eq!(cfg.logging.level, Some(LogLevel::Debug));
         assert_eq!(cfg.logging.format, Some(LogFormat::Json));
         assert_eq!(cfg.usage_reporting.enabled, Some(false));
+        assert_eq!(cfg.otel.enabled, Some(true));
     }
 
     #[test]

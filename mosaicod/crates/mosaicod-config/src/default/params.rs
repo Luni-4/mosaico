@@ -47,6 +47,7 @@ pub const DEFAULT_STORE_OPTIMIZER_MAX_CHUNK_SIZE: NonZero<usize> =
 pub const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Warning;
 pub const DEFAULT_LOG_FORMAT: LogFormat = LogFormat::Pretty;
 pub const DEFAULT_USAGE_REPORTING_ENABLED: bool = true;
+pub const DEFAULT_OTEL_ENABLED: bool = false;
 
 /// Required and configurables parameters of mosaico.
 #[derive(Debug)]
@@ -224,6 +225,11 @@ pub struct Params {
 
     /// Whether mosaicod sends usage reports.
     pub usage_reporting_enabled: Param<bool>,
+
+    /// Whether mosaicod exports metrics, traces and logs over OTLP. It takes effect only
+    /// when the binary is built with the `telemetry` feature, and the export itself is
+    /// configured through the standard `OTEL_*` variables.
+    pub otel_enabled: Param<bool>,
 }
 
 impl Params {
@@ -341,6 +347,7 @@ mod tests {
             cleanup_time_interval: param(DEFAULT_CLEANUP_TIME_INTERVAL),
             cleanup_retention_duration: param(DEFAULT_CLEANUP_RETENTION_DURATION),
             usage_reporting_enabled: param(DEFAULT_USAGE_REPORTING_ENABLED),
+            otel_enabled: param(DEFAULT_OTEL_ENABLED),
         }
     }
 

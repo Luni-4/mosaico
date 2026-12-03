@@ -32,6 +32,7 @@ mosaicod-os = { path = "crates/mosaicod-os" }
 mosaicod-proto = { path = "crates/mosaicod-proto" }
 mosaicod-store = { path = "crates/mosaicod-store" }
 mosaicod-task = { path = "crates/mosaicod-task" }
+mosaicod-telemetry = { path = "crates/mosaicod-telemetry" }
 mosaicod-usage = { path = "crates/mosaicod-usage" }
 
 # Arrow stack dependencies
@@ -90,7 +91,8 @@ regex = { version = "1.12.4", default-features = false, features = ["perf", "uni
 # pulling in aws-lc-rs: whoever builds a client installs ring as the rustls provider first.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 
-# Usage reporting (mosaicod-usage)
+# OpenTelemetry: mosaicod-usage sends the usage reports, while mosaicod-telemetry exports
+# metrics, traces and logs behind its feature. Each crate adds the signals it needs.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["logs"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs"] }
@@ -109,6 +111,10 @@ httpmock = { version = "0.9.0", default-features = false }
 # Used to implement middlewares in mosaicod-server crate
 tower = { version = "0.5.3", default-features = false }
 http = { version = "1.4.0", default-features = false }
+
+# Telemetry, see mosaicod-telemetry
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 
 [profile.release]
 strip = true    # Strip symbols from binary
