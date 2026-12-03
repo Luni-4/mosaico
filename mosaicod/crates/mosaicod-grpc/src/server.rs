@@ -281,7 +281,12 @@ async fn serve_draining(
     if !opts.enable_api_key_management {
         auth_layer = auth_layer.with_permission_passthrough(Permissions::all());
     }
-    let layer = tower::ServiceBuilder::new().layer(auth_layer).into_inner();
+    // The RPC metrics layer wraps the API key check, so rejected calls are measured too.
+    // Without telemetry, it passes every call through.
+    let layer = tower::ServiceBuilder::new()
+        .layer(mosaicod_telemetry::RpcLayer::new())
+        .layer(auth_layer)
+        .into_inner();
 
     let mut builder = TonicServer::builder();
 

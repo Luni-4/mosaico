@@ -17,6 +17,9 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Passes every call through, since there is nothing to measure.
+pub type RpcLayer = tower::layer::util::Identity;
+
 /// Telemetry that is always disabled.
 #[derive(Debug, Default)]
 pub struct Telemetry;

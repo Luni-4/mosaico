@@ -2809,6 +2809,7 @@ dependencies = [
  "mosaicod-hook",
  "mosaicod-instance-registry",
  "mosaicod-store",
+ "mosaicod-telemetry",
  "sqlx",
  "tokio",
  "tokio-util",
@@ -3016,13 +3017,19 @@ dependencies = [
 name = "mosaicod-telemetry"
 version = "0.10.0"
 dependencies = [
+ "bytes",
+ "http",
+ "http-body",
  "mosaicod-core",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "pin-project-lite",
  "rustls",
  "thiserror",
+ "tokio",
+ "tower",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",

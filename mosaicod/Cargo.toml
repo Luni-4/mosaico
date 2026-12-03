@@ -111,6 +111,8 @@ httpmock = { version = "0.9.0", default-features = false }
 # Used to implement middlewares in mosaicod-server crate
 tower = { version = "0.5.3", default-features = false }
 http = { version = "1.4.0", default-features = false }
+http-body = { version = "1.0.1", default-features = false }
+pin-project-lite = { version = "0.2.17", default-features = false }
 
 # Telemetry, see mosaicod-telemetry
 opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }

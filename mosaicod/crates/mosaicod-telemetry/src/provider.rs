@@ -13,7 +13,7 @@ use tracing_subscriber::{
     filter::{LevelFilter, Targets},
 };
 
-use crate::METER_NAME;
+use crate::{METER_NAME, RPC_SPAN_TARGET};
 
 const OTEL_SDK_DISABLED: &str = "OTEL_SDK_DISABLED";
 const OTEL_EXPORTER_OTLP_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -163,11 +163,14 @@ impl Telemetry {
     /// enabled.
     ///
     /// The layer has its own filter, independent from the log level: it records `mosaico*`
-    /// spans and events at `INFO` and above.
+    /// spans and events at `INFO` and above, and the spans created by
+    /// [`RpcLayer`](crate::RpcLayer).
     fn tracing_layer(&self) -> Option<ExtraLogLayer> {
         let provider = self.tracer_provider.as_ref()?;
 
-        let filter = Targets::new().with_target("mosaico", tracing::Level::INFO);
+        let filter = Targets::new()
+            .with_target("mosaico", tracing::Level::INFO)
+            .with_target(RPC_SPAN_TARGET, tracing::Level::INFO);
 
         // Thread attributes mean little for async tasks that move between worker threads,
         // and `busy_ns`/`idle_ns` read the clock on every poll. Both cost allocations on

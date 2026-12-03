@@ -13,10 +13,13 @@ name = "mosaicod_telemetry"
 # Exports metrics, traces and optionally logs over OTLP. Without it, nothing of
 # OpenTelemetry is compiled.
 otel = [
+    "dep:http",
+    "dep:http-body",
     "dep:opentelemetry",
     "dep:opentelemetry-appender-tracing",
     "dep:opentelemetry-otlp",
     "dep:opentelemetry_sdk",
+    "dep:pin-project-lite",
     "dep:rustls",
     "dep:thiserror",
     "dep:tracing-opentelemetry",
@@ -26,12 +29,16 @@ otel = [
 [dependencies]
 mosaicod-core = { workspace = true }
 
+tower = { workspace = true }
 tracing = { workspace = true }
 
+http = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true, features = ["trace", "metrics"] }
 opentelemetry-appender-tracing = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true, features = ["trace", "metrics", "reqwest-blocking-client"] }
 opentelemetry_sdk = { workspace = true, optional = true, features = ["trace", "metrics"] }
+pin-project-lite = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
@@ -39,4 +46,6 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing", "trace", "metrics"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
+bytes = { workspace = true }
 tracing-subscriber = { workspace = true }
