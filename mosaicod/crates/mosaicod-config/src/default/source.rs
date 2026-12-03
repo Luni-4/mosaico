@@ -145,6 +145,24 @@ fn build_params(env: &Env, cfg: &ConfigFile, skip_db_config: bool) -> error::Pub
             cfg.server.gzip_enabled,
             DEFAULT_GZIP,
         )?,
+        shutdown_delay: Param::optional(
+            "MOSAICOD_SHUTDOWN_DELAY",
+            env,
+            cfg.server.shutdown_delay,
+            DEFAULT_SHUTDOWN_DELAY,
+        )?,
+        max_connection_age: Param::optional(
+            "MOSAICOD_MAX_CONNECTION_AGE",
+            env,
+            cfg.server.max_connection_age,
+            DEFAULT_MAX_CONNECTION_AGE,
+        )?,
+        max_connection_age_grace: Param::optional(
+            "MOSAICOD_MAX_CONNECTION_AGE_GRACE",
+            env,
+            cfg.server.max_connection_age_grace,
+            DEFAULT_MAX_CONNECTION_AGE_GRACE,
+        )?,
         api_key_enabled: Param::optional(
             "MOSAICOD_API_KEY_ENABLED",
             env,
@@ -343,6 +361,9 @@ mod tests {
                 max_batch_size: NonZero::new(4096),
                 default_parallelism: NonZero::new(3),
                 max_concurrent_writes: NonZero::new(7),
+                shutdown_delay: Some(5),
+                max_connection_age: Some(600),
+                max_connection_age_grace: Some(300),
                 tls: ServerTlsConfig {
                     enabled: Some(true),
                     certificate_file: Some("cert.pem".to_owned()),
@@ -403,6 +424,9 @@ mod tests {
         assert_eq!(p.host.value, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
         assert_eq!(p.port.value.get(), 1234);
         assert!(p.gzip_enabled.value);
+        assert_eq!(p.shutdown_delay.value, 5);
+        assert_eq!(p.max_connection_age.value, 600);
+        assert_eq!(p.max_connection_age_grace.value, 300);
         assert!(p.api_key_enabled.value);
         assert_eq!(p.max_batch_size.value.get(), 4096);
         assert_eq!(p.default_parallelism.value.get(), 3);

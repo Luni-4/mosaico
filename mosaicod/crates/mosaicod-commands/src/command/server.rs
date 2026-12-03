@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 use std::num::NonZero;
 use std::thread;
+use std::time::Duration;
 
 use clap::Args;
 use mosaicod_config::default;
@@ -35,7 +36,7 @@ fn tls_config() -> grpc::TlsConfig {
 
 impl Execute for Server {
     fn execute(self, ctx: &Context) -> Result<()> {
-        server(self, ctx.is_json_output)
+        server(self, ctx)
     }
 }
 
@@ -43,7 +44,7 @@ impl Execute for Server {
 ///
 /// If `json_log` is enabled logs will be formatted in JSON format and startup info
 /// are hidden.
-fn server(args: Server, json_format: bool) -> Result<()> {
+fn server(args: Server, ctx: &Context) -> Result<()> {
     info!("startup multi-threaded runtime");
     let rt = common::init_runtime()?;
 
@@ -91,11 +92,31 @@ fn server(args: Server, json_format: bool) -> Result<()> {
         core::Error::internal(Some("unable to create termination signal".to_owned()))
     })?;
 
-    let shutdown = server.shutdown.clone();
+    if params.max_connection_age.value != 0 {
+        let grace = params.max_connection_age_grace.value;
+        server.options.max_connection_age(
+            seconds(params.max_connection_age.value),
+            (grace != 0).then(|| seconds(grace)),
+        );
+    }
+
+    // The first signal drains the server: the health service reports it as not ready, so
+    // the Service of Kubernetes stops sending it connections, and after the delay the
+    // server sends `GOAWAY` and waits for the calls in progress. A second signal stops it
+    // at once.
+    let drain = server.drain();
+    let runtime = rt.handle().clone();
+    let delay = seconds(params.shutdown_delay.value);
     thread::spawn(move || {
+        let mut draining = false;
         for sig in signals.forever() {
             debug!("received signal {:?}", sig);
-            shutdown.shutdown();
+            if draining {
+                drain.stop();
+            } else {
+                draining = true;
+                runtime.spawn(drain.clone().run(delay));
+            }
         }
     });
 
@@ -118,7 +139,7 @@ fn server(args: Server, json_format: bool) -> Result<()> {
     let _usage = common::init_usage_reporting(&rt, &db, instance_id);
 
     let result = server.start_and_wait(&rt, instance_id, || {
-        if !json_format {
+        if !ctx.is_json_output {
             print::startup_info(
                 &host,
                 port,
@@ -140,4 +161,8 @@ fn server(args: Server, json_format: bool) -> Result<()> {
     }
 
     result
+}
+
+fn seconds(value: u32) -> Duration {
+    Duration::from_secs(u64::from(value))
 }

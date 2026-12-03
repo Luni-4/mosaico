@@ -24,7 +24,7 @@ arrow-flight = { workspace = true }
 tonic = { workspace = true }
 tonic-health = { workspace = true }
 tower = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
